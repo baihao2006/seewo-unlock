@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""② 停 + 禁用希沃服务，并清掉 SCM 的失败自动重启（sc failure）。
+
+对应逆向结论：SeewoCore\\install.bat 里
+    sc failure SeewoCoreService reset= 300 actions= restart/30000/restart/60000/restart/3600000
+以及 ota_install.bat 的 /guardInterval=20 —— 不清它，进程杀了会被拉回来。
+"""
+from .base import Module
+
+# 磁盘/文件系统相关驱动，只有显式打开 DisableKernelDrivers 才动
+RISKY_DRIVERS = ("swace", "swbrook", "swfreeze", "swfrz")
+
+
+class ServicesModule(Module):
+    name = "Service"
+    needs_admin = True
+
+    def run(self, ctx):
+        if not ctx.cfg.as_bool("DisableServices"):
+            ctx.note("配置关闭，跳过")
+            return True
+
+        targets = list(ctx.snap.services)
+        if ctx.cfg.as_bool("DisableKernelDrivers"):
+            for d in ctx.snap.drivers:
+                if not any(k in d.lower() for k in RISKY_DRIVERS):
+                    targets.append(d)
+
+        if not targets:
+            ctx.note("没有发现希沃服务")
+            return True
+
+        all_ok = True
+        for svc in targets:
+            if ctx.dry_run:
+                ctx.note(f"[dry-run] 停用服务 {svc}")
+                continue
+            if ctx.cfg.as_bool("ClearServiceRecovery"):
+                r = shell_sc_failure(svc)
+                ctx.note(f"清恢复策略 {svc} -> {r}")
+            stop = shell_stop(svc)
+            cfg = shell_disable(svc)
+            ctx.note(f"{svc} stop={'ok' if stop.ok else 'fail'} disable={'ok' if cfg.ok else 'fail'}")
+            if not cfg.ok:
+                all_ok = False
+        return all_ok
+
+
+def shell_sc_failure(svc):
+    from .. import shell
+    r = shell.sc("failure", svc, "reset=", "0", "actions=", "")
+    if not r.ok:
+        r = shell.sc("failure", svc, "reset=", "0")
+    return r
+
+
+def shell_stop(svc):
+    from .. import shell
+    return shell.sc("stop", svc)
+
+
+def shell_disable(svc):
+    from .. import shell
+    return shell.sc("config", svc, "start=", "disabled")

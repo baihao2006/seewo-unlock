@@ -1,0 +1,6 @@
+# 运行期（会被打进 exe）
+pystray>=0.19.5
+pillow>=9.0
+
+# 打包期（仅开发机需要）
+pyinstaller>=6.0

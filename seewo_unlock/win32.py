@@ -1,0 +1,277 @@
+# -*- coding: utf-8 -*-
+"""最小 Win32 封装（全部 ctypes，不依赖 pywin32）。"""
+import ctypes
+import ctypes.wintypes as wt
+import os
+import sys
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+# ---- 常量 ----
+GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+
+PROCESS_TERMINATE = 0x0001
+PROCESS_ALL_ACCESS = 0x1FFFFF        # 逆向发现：驱动 PreOp 对该值有放行分支
+
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+
+SW_HIDE = 0
+SW_MINIMIZE = 6
+WM_CLOSE = 0x0010
+
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+# ---- 结构体 ----
+class RECT(ctypes.Structure):
+    _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wt.DWORD)]
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wt.DWORD),
+        ("cntUsage", wt.DWORD),
+        ("th32ProcessID", wt.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wt.DWORD),
+        ("cntThreads", wt.DWORD),
+        ("th32ParentProcessID", wt.DWORD),
+        ("pcPriClassBase", wt.LONG),
+        ("dwFlags", wt.DWORD),
+        ("szExeFile", wt.WCHAR * 260),
+    ]
+
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+MONITORENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HMONITOR, wt.HDC, ctypes.POINTER(RECT), wt.LPARAM)
+
+# ---- 显式声明签名（避免 64 位下指针被截断）----
+user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+user32.EnumWindows.restype = wt.BOOL
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsWindow.argtypes = [wt.HWND]
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wt.LONG
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC, wt.LPARAM]
+user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
+
+kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+kernel32.OpenProcess.restype = wt.HANDLE
+kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+kernel32.CloseHandle.argtypes = [wt.HANDLE]
+kernel32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+kernel32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+kernel32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.AttachConsole.argtypes = [wt.DWORD]
+kernel32.GetConsoleWindow.restype = wt.HWND
+
+shell32.IsUserAnAdmin.restype = wt.BOOL
+shell32.ShellExecuteW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_int]
+
+
+# ---- 窗口 ----
+def enum_windows():
+    out = []
+
+    def _cb(hwnd, lparam):
+        out.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    return out
+
+
+def is_visible(hwnd) -> bool:
+    return bool(user32.IsWindowVisible(hwnd))
+
+
+def is_window(hwnd) -> bool:
+    return bool(user32.IsWindow(hwnd))
+
+
+def window_class(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def window_title(hwnd) -> str:
+    n = user32.GetWindowTextLengthW(hwnd)
+    if n <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 2)
+    user32.GetWindowTextW(hwnd, buf, n + 2)
+    return buf.value
+
+
+def window_rect(hwnd):
+    r = RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def ex_style(hwnd) -> int:
+    return user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
+
+
+def window_pid(hwnd) -> int:
+    pid = wt.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def set_window_pos(hwnd, x, y, cx, cy, flags) -> bool:
+    return bool(user32.SetWindowPos(hwnd, None, x, y, cx, cy, flags))
+
+
+def show_window(hwnd, cmd) -> bool:
+    return bool(user32.ShowWindow(hwnd, cmd))
+
+
+def post_close(hwnd) -> bool:
+    return bool(user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
+
+
+def monitors():
+    out = []
+
+    def _cb(hmon, hdc, lprc, data):
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            m = mi.rcMonitor
+            out.append((m.left, m.top, m.right, m.bottom))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_cb), 0)
+    return out
+
+
+# ---- 进程 ----
+def list_processes():
+    """[(pid, exe_name), ...]"""
+    out = []
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return out
+    try:
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(pe))
+        while ok:
+            out.append((pe.th32ProcessID, pe.szExeFile))
+            ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
+    finally:
+        kernel32.CloseHandle(snap)
+    return out
+
+
+def open_process(pid, access):
+    """-> (handle|None, last_error)"""
+    h = kernel32.OpenProcess(access, False, pid)
+    if not h:
+        return None, ctypes.get_last_error()
+    return h, 0
+
+
+def terminate_process(handle) -> bool:
+    return bool(kernel32.TerminateProcess(handle, 1))
+
+
+def close_handle(handle):
+    try:
+        kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
+# ---- 杂项 ----
+def is_admin() -> bool:
+    try:
+        return bool(shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def shell_execute_runas(exe, params, cwd=None) -> int:
+    rc = shell32.ShellExecuteW(None, "runas", exe, params, cwd or os.path.dirname(exe), 1)
+    return int(rc)
+
+
+def message_box(text, title="SeewoUnlock", flags=0x40) -> int:
+    return user32.MessageBoxW(None, text, title, flags)
+
+
+class _NullWriter:
+    """windowed exe 里 sys.stdout 是 None，任何 print 都会炸；用它兜底。"""
+
+    def write(self, *_a, **_k):
+        return 0
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+    def close(self):
+        pass
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+    encoding = "utf-8"
+    errors = "replace"
+
+
+def _ensure_streams():
+    if sys.stdout is None:
+        sys.stdout = _NullWriter()
+    if sys.stderr is None:
+        sys.stderr = _NullWriter()
+
+
+def attach_console():
+    """把 --noconsole 的 exe 挂到父进程控制台，让 --status 等命令有输出。
+
+    注意：PyInstaller onefile 会再 fork 一个子进程，子进程的父进程是 bootloader，
+    没有控制台，所以 windowed 版本 AttachConsole 通常失败 —— 此时退化为
+    "输出写日志 + MessageBox"，不会崩。
+    """
+    _ensure_streams()
+    try:
+        if kernel32.GetConsoleWindow():
+            return True
+        if not kernel32.AttachConsole(0xFFFFFFFF):  # ATTACH_PARENT_PROCESS
+            return False
+        sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        return True
+    except Exception:
+        _ensure_streams()
+        return False
