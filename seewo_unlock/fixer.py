@@ -15,17 +15,29 @@ CHAIN = [
 ]
 
 
-def run_chain(cfg, snap, dry_run=False, force=False):
+def run_chain(cfg, snap, dry_run=False, force=False, on_step=None):
     """返回 {'模块名': True/False/None(跳过)} 与 Context（含 notes）。"""
-    ctx = Context(cfg, snap, dry_run=dry_run)
+    ctx = Context(cfg, snap, dry_run=dry_run, force=force)
     results = {}
     logger = log.get()
 
     for module in CHAIN:
         ctx.module_name = module.name
+        start_idx = len(ctx.notes)
+        if on_step:
+            try:
+                on_step(module.name, "running", [])
+            except Exception:
+                pass
+
         if module.needs_admin and not win32.is_admin() and not dry_run:
             results[module.name] = None
             ctx.note("跳过：需要管理员权限")
+            if on_step:
+                try:
+                    on_step(module.name, "skip", ctx.notes[start_idx:])
+                except Exception:
+                    pass
             continue
         try:
             ok = module.run(ctx)
@@ -35,6 +47,11 @@ def run_chain(cfg, snap, dry_run=False, force=False):
             ok = False
         results[module.name] = ok
         logger.info("[%s] %s", module.name, "OK" if ok else "FAIL")
+        if on_step:
+            try:
+                on_step(module.name, "ok" if ok else "fail", ctx.notes[start_idx:])
+            except Exception:
+                pass
 
     return results, ctx
 

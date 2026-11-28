@@ -20,28 +20,30 @@ class ServicesModule(Module):
             ctx.note("配置关闭，跳过")
             return True
 
-        targets = list(ctx.snap.services)
+        targets = [(svc, False) for svc in ctx.snap.services]
         if ctx.cfg.as_bool("DisableKernelDrivers"):
             for d in ctx.snap.drivers:
                 if not any(k in d.lower() for k in RISKY_DRIVERS):
-                    targets.append(d)
+                    targets.append((d, True))
 
         if not targets:
             ctx.note("没有发现希沃服务")
             return True
 
         all_ok = True
-        for svc in targets:
+        for svc, is_driver in targets:
             if ctx.dry_run:
-                ctx.note(f"[dry-run] 停用服务 {svc}")
+                ctx.note(f"[dry-run] 停用{'驱动' if is_driver else '服务'} {svc}")
                 continue
-            if ctx.cfg.as_bool("ClearServiceRecovery"):
+            if not is_driver and ctx.cfg.as_bool("ClearServiceRecovery"):
                 r = shell_sc_failure(svc)
                 ctx.note(f"清恢复策略 {svc} -> {r}")
-            stop = shell_stop(svc)
             cfg = shell_disable(svc)
-            ctx.note(f"{svc} stop={'ok' if stop.ok else 'fail'} disable={'ok' if cfg.ok else 'fail'}")
-            if not cfg.ok:
+            stop = shell_stop(svc)
+            stopped = stop.ok or stop.code == 1062
+            ctx.note(f"{svc} disable={'ok' if cfg.ok else 'fail'} "
+                     f"stop={'already-stopped' if stop.code == 1062 else ('ok' if stop.ok else 'fail')}")
+            if not cfg.ok or not stopped:
                 all_ok = False
         return all_ok
 

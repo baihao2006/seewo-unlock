@@ -13,6 +13,12 @@ class ReportModule(Module):
 
     def run(self, ctx):
         snap = ctx.snap if ctx.dry_run else ctx.refresh()
+        solved = not snap.lock_windows
+        ctx.note(f"锁屏窗剩余 {len(snap.lock_windows)} 个 -> {'已解决' if solved else '仍存在'}")
+
+        if ctx.dry_run:
+            return solved
+
         lines = [
             f"time={datetime.datetime.now():%Y-%m-%d %H:%M:%S}",
             f"exe={paths.exe_path()}",
@@ -22,12 +28,12 @@ class ReportModule(Module):
         lines += [f"proc={name} pid={pid}" for pid, name in snap.seewo_procs]
         lines.append("--- actions ---")
         lines += ctx.notes
-        try:
-            with open(paths.status_file(), "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + "\n")
-        except Exception:
-            pass
+        content = "\n".join(lines) + "\n"
+        for target_path in (paths.report_file(), paths.status_file()):
+            try:
+                with open(target_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+            except Exception:
+                pass
 
-        solved = not snap.lock_windows
-        ctx.note(f"锁屏窗剩余 {len(snap.lock_windows)} 个 -> {'已解决' if solved else '仍存在'}")
         return solved

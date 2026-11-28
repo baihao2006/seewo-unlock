@@ -10,13 +10,24 @@ TASK_NAME = "SeewoGuardian"
 def app_dir() -> str:
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
-    return os.path.dirname(os.path.abspath(os.path.join(__file__, "..", "..")))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def exe_path() -> str:
     if getattr(sys, "frozen", False):
         return os.path.abspath(sys.executable)
     return os.path.abspath(os.path.join(app_dir(), "unlock.py"))
+
+
+def asset_path(name: str) -> str:
+    """Locate bundled asset in PyInstaller _MEIPASS or source assets/ directory."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            cand = os.path.join(meipass, "assets", name)
+            if os.path.exists(cand):
+                return cand
+    return os.path.join(app_dir(), "assets", name)
 
 
 def _writable(path: str) -> bool:
@@ -39,7 +50,7 @@ def data_dir() -> str:
     if _cached:
         return _cached
     cands = [
-        os.path.join(os.environ.get("ProgramData", r"C:ProgramData"), APP_NAME),
+        os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), APP_NAME),
         os.path.join(app_dir(), "data"),
         os.path.join(os.environ.get("TEMP", "."), APP_NAME),
     ]
@@ -57,6 +68,10 @@ def log_file() -> str:
 
 def status_file() -> str:
     return os.path.join(data_dir(), "status.txt")
+
+
+def report_file() -> str:
+    return os.path.join(data_dir(), "last_report.txt")
 
 
 def config_file() -> str:

@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import struct
+import urllib.parse
 import urllib.request
 
 from .base import Module
@@ -26,27 +27,33 @@ STOP_LOCK_JS = (
 
 
 class MiniWS:
-    """够用的 WebSocket 客户端（CDP 只需要文本帧）。"""
+    """够用的 WebSocket 客户端（处理剩余缓冲、Ping/Pong、Close 与分帧）。"""
 
     def __init__(self, host, port, path, timeout=8):
         self.sock = socket.create_connection((host, port), timeout=timeout)
-        key = base64.b64encode(os.urandom(16)).decode()
-        req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
-               "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-        self.sock.sendall(req.encode())
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise RuntimeError("握手失败")
-            buf += chunk
-        if b"101" not in buf.split(b"\r\n", 1)[0]:
-            raise RuntimeError("非 101 响应: " + buf[:80].decode("latin1"))
+        self._buf = bytearray()
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                   "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+            self.sock.sendall(req.encode())
+            raw = b""
+            while b"\r\n\r\n" not in raw:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise RuntimeError("握手失败")
+                raw += chunk
+            head, rest = raw.split(b"\r\n\r\n", 1)
+            if b"101" not in head.split(b"\r\n", 1)[0]:
+                raise RuntimeError("非 101 响应: " + head[:80].decode("latin1"))
+            self._buf.extend(rest)
+        except Exception:
+            self.close()
+            raise
 
-    def send(self, text):
-        data = text.encode()
-        header = bytearray([0x81])
+    def _send_frame(self, opcode, data: bytes):
+        header = bytearray([0x80 | (opcode & 0x0F)])
         n = len(data)
         if n < 126:
             header.append(0x80 | n)
@@ -60,23 +67,45 @@ class MiniWS:
         header += mask
         self.sock.sendall(bytes(header) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
 
-    def recv(self):
-        def rd(n):
-            b = b""
-            while len(b) < n:
-                c = self.sock.recv(n - len(b))
-                if not c:
-                    raise RuntimeError("连接已关闭")
-                b += c
-            return b
+    def send(self, text):
+        self._send_frame(0x1, text.encode())
 
-        h = rd(2)
-        ln = h[1] & 0x7F
-        if ln == 126:
-            ln = struct.unpack(">H", rd(2))[0]
-        elif ln == 127:
-            ln = struct.unpack(">Q", rd(8))[0]
-        return rd(ln).decode("utf-8", "ignore")
+    def _read_exact(self, n):
+        while len(self._buf) < n:
+            c = self.sock.recv(max(4096, n - len(self._buf)))
+            if not c:
+                raise RuntimeError("连接已关闭")
+            self._buf.extend(c)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def recv(self):
+        chunks = bytearray()
+        while True:
+            h = self._read_exact(2)
+            fin = bool(h[0] & 0x80)
+            opcode = h[0] & 0x0F
+            masked = bool(h[1] & 0x80)
+            ln = h[1] & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read_exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read_exact(8))[0]
+            mask = self._read_exact(4) if masked else b""
+            payload = self._read_exact(ln)
+            if masked:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if opcode == 0x9:  # Ping -> Pong
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0xA:  # Pong -> ignore
+                continue
+            if opcode == 0x8:  # Close
+                raise RuntimeError("服务端关闭 WebSocket 连接")
+            chunks.extend(payload)
+            if fin:
+                return chunks.decode("utf-8", "ignore")
 
     def close(self):
         try:
@@ -100,18 +129,27 @@ def discover_ports(candidates=(9222, 9223, 9229, 8315)):
 def unlock_via_cdp(port):
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=3) as r:
         targets = json.load(r)
-    pages = [t for t in targets if t.get("type") == "page"]
+    pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
     if not pages:
-        return False, "没有 page 目标"
+        return False, "没有可用的 page 调试目标"
     pages.sort(key=lambda t: 0 if "screenlock" in (t.get("url", "").lower()) else 1)
     t = pages[0]
-    ws_path = t["webSocketDebuggerUrl"].split(str(port), 1)[-1]
-    ws = MiniWS("127.0.0.1", port, ws_path)
+    parsed = urllib.parse.urlparse(t["webSocketDebuggerUrl"])
+    ws_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    ws = MiniWS(parsed.hostname or "127.0.0.1", parsed.port or port, ws_path)
     try:
         ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
                             "params": {"expression": STOP_LOCK_JS, "returnByValue": True}}))
-        reply = ws.recv()
-        return ("sent" in reply), reply[:300]
+        for _ in range(15):
+            reply = ws.recv()
+            try:
+                msg = json.loads(reply)
+            except Exception:
+                continue
+            if msg.get("id") == 1:
+                val = msg.get("result", {}).get("result", {}).get("value")
+                return (val == "sent"), reply[:300]
+        return False, "未收到匹配的 CDP 响应 (id=1)"
     finally:
         ws.close()
 

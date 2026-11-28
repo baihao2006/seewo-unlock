@@ -20,6 +20,8 @@ DEFAULTS = {
     "LogMaxKB": 2048,
     "WindowRecheckMs": 800,
     "PollWhenPreemptive": 5,
+    "Theme": "dark",             # Liquid Glass 主题: dark / light
+    "WindowOpacity": 96,         # 窗口不透明度 (82..100)
 }
 
 _TRUE = {"1", "true", "yes", "on"}
@@ -49,6 +51,10 @@ class Config(dict):
         if s in _FALSE:
             return False
         return bool(DEFAULTS[key])
+
+    def as_mode(self) -> str:
+        raw = str(self.get("Mode", DEFAULTS["Mode"])).strip().lower()
+        return "Preemptive" if raw == "preemptive" else "OnDemand"
 
 
 def _coerce(key, value):
@@ -85,7 +91,7 @@ def load() -> Config:
 
 def save(cfg: Config):
     lines = [
-        "# SeewoUnlock 配置（改完重启程序生效）",
+        "# SeewoUnlock 配置（命令行修改后需重启；UI 内保存即时生效）",
         "# Mode: OnDemand=检测到锁屏才动手 | Preemptive=启动即压制",
     ]
     for k in DEFAULTS:

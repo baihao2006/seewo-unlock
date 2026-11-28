@@ -5,11 +5,27 @@
 "disableCover"）。还原卡机型上不做这一步，重启会把服务与计划任务一并回滚。
 """
 import os
+import re
 import winreg
 
 from .. import shell
 from ..paths import app_dir
 from .base import Module
+
+
+def _extract_exe_path(image: str) -> str:
+    r"""从服务 ImagePath（含引号、环境变量、\??\、CLI 参数）提取干净的可执行文件路径。"""
+    s = os.path.expandvars((image or "").strip())
+    if s.startswith("\\??\\"):
+        s = s[4:]
+    elif s.lower().startswith("\\systemroot\\"):
+        s = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), s[12:])
+    if s.startswith('"') and '"' in s[1:]:
+        return s[1:s.index('"', 1)]
+    m = re.match(r"^(.*?\.(?:exe|sys))(?:\s|$)", s, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    return s.strip('"')
 
 
 def find_freeze_ui():
@@ -34,7 +50,7 @@ def find_freeze_ui():
         try:
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
                                 rf"SYSTEM\CurrentControlSet\Services\{name}") as k:
-                image = str(winreg.QueryValueEx(k, "ImagePath")[0]).strip('"')
+                image = _extract_exe_path(str(winreg.QueryValueEx(k, "ImagePath")[0]))
             d = os.path.dirname(image)
             for sub in ("", ".."):
                 p = os.path.normpath(os.path.join(d, sub, "SeewoFreezeUI.exe"))

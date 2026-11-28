@@ -10,9 +10,19 @@ from . import log, paths, shell
 LEGACY_RUN_VALUES = ("unlock", "unlock.exe", "SeewoUnlock")
 
 
-def install(exe=None) -> bool:
+def _task_command(exe=None) -> str:
     exe = exe or paths.exe_path()
-    cmd = f'"{exe}" --watch'
+    if getattr(sys, "frozen", False):
+        return f'"{exe}" --watch'
+    py = sys.executable
+    pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
+    if os.path.isfile(pyw):
+        py = pyw
+    return f'"{py}" "{exe}" --watch'
+
+
+def install(exe=None) -> bool:
+    cmd = _task_command(exe)
     onstart = shell.schtasks("/Create", "/TN", f"{paths.TASK_NAME}Boot", "/TR", cmd,
                              "/SC", "ONSTART", "/RU", "SYSTEM", "/RL", "HIGHEST", "/F")
     onlogon = shell.schtasks("/Create", "/TN", paths.TASK_NAME, "/TR", cmd,
@@ -22,17 +32,30 @@ def install(exe=None) -> bool:
     return onstart.ok or onlogon.ok
 
 
+def task_status():
+    """返回 (onlogon_installed, onstart_installed)。"""
+    r_logon = shell.schtasks("/Query", "/TN", paths.TASK_NAME, "/FO", "LIST")
+    r_boot = shell.schtasks("/Query", "/TN", f"{paths.TASK_NAME}Boot", "/FO", "LIST")
+    return r_logon.ok, r_boot.ok
+
+
 def uninstall() -> bool:
     shell.schtasks("/End", "/TN", paths.TASK_NAME)
     shell.schtasks("/End", "/TN", f"{paths.TASK_NAME}Boot")
     a = shell.schtasks("/Delete", "/TN", paths.TASK_NAME, "/F")
     b = shell.schtasks("/Delete", "/TN", f"{paths.TASK_NAME}Boot", "/F")
     log.get().info("删除计划任务: %s | %s", a, b)
-    return a.ok or b.ok
+    onlogon, onstart = task_status()
+    return (not onlogon) and (not onstart)
 
 
 def query() -> str:
-    return shell.schtasks("/Query", "/TN", paths.TASK_NAME, "/FO", "LIST").out
+    parts = []
+    for tn in (paths.TASK_NAME, f"{paths.TASK_NAME}Boot"):
+        res = shell.schtasks("/Query", "/TN", tn, "/FO", "LIST")
+        if res.ok and res.out.strip():
+            parts.append(res.out.strip())
+    return "\n\n".join(parts)
 
 
 def copy_self(dest_dir=None) -> str:

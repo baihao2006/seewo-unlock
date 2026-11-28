@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""最小 Win32 封装（全部 ctypes，不依赖 pywin32）。"""
+"""最小 Win32 / DWM 封装（全部 ctypes，不依赖 pywin32）。"""
 import ctypes
 import ctypes.wintypes as wt
 import os
@@ -10,9 +10,13 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
 # ---- 常量 ----
+GWL_STYLE = -16
 GWL_EXSTYLE = -20
+WS_MINIMIZEBOX = 0x00020000
+WS_SYSMENU = 0x00080000
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
 WS_EX_NOACTIVATE = 0x08000000
 
 PROCESS_TERMINATE = 0x0001
@@ -22,13 +26,16 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
 
 SW_HIDE = 0
 SW_MINIMIZE = 6
+SW_RESTORE = 9
 WM_CLOSE = 0x0010
 
 TH32CS_SNAPPROCESS = 0x00000002
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
 
 # ---- 结构体 ----
 class RECT(ctypes.Structure):
@@ -39,12 +46,21 @@ class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wt.DWORD)]
 
 
+class MARGINS(ctypes.Structure):
+    _fields_ = [
+        ("cxLeftWidth", ctypes.c_int),
+        ("cxRightWidth", ctypes.c_int),
+        ("cyTopHeight", ctypes.c_int),
+        ("cyBottomHeight", ctypes.c_int),
+    ]
+
+
 class PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
         ("dwSize", wt.DWORD),
         ("cntUsage", wt.DWORD),
         ("th32ProcessID", wt.DWORD),
-        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32DefaultHeapID", ctypes.c_size_t),
         ("th32ModuleID", wt.DWORD),
         ("cntThreads", wt.DWORD),
         ("th32ParentProcessID", wt.DWORD),
@@ -57,37 +73,68 @@ class PROCESSENTRY32W(ctypes.Structure):
 WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
 MONITORENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HMONITOR, wt.HDC, ctypes.POINTER(RECT), wt.LPARAM)
 
-# ---- 显式声明签名（避免 64 位下指针被截断）----
+# ---- 显式声明签名（避免 64 位下指针/返回值被截断）----
 user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
 user32.EnumWindows.restype = wt.BOOL
 user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsWindowVisible.restype = wt.BOOL
 user32.IsWindow.argtypes = [wt.HWND]
+user32.IsWindow.restype = wt.BOOL
 user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
 user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
 user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
 user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
+user32.GetWindowRect.restype = wt.BOOL
 user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
 user32.GetWindowLongW.restype = wt.LONG
+user32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, wt.LONG]
+user32.SetWindowLongW.restype = wt.LONG
 user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.GetWindowThreadProcessId.restype = wt.DWORD
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
                                 ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.SetWindowPos.restype = wt.BOOL
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wt.BOOL
+user32.GetParent.argtypes = [wt.HWND]
+user32.GetParent.restype = wt.HWND
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.SetForegroundWindow.restype = wt.BOOL
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.PostMessageW.restype = wt.BOOL
+user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
+user32.MessageBoxW.restype = ctypes.c_int
 user32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC, wt.LPARAM]
+user32.EnumDisplayMonitors.restype = wt.BOOL
 user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
+user32.GetMonitorInfoW.restype = wt.BOOL
 
 kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
 kernel32.OpenProcess.restype = wt.HANDLE
 kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+kernel32.TerminateProcess.restype = wt.BOOL
+kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+kernel32.WaitForSingleObject.restype = wt.DWORD
 kernel32.CloseHandle.argtypes = [wt.HANDLE]
+kernel32.CloseHandle.restype = wt.BOOL
 kernel32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
 kernel32.CreateToolhelp32Snapshot.restype = wt.HANDLE
 kernel32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32FirstW.restype = wt.BOOL
 kernel32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32NextW.restype = wt.BOOL
 kernel32.AttachConsole.argtypes = [wt.DWORD]
+kernel32.AttachConsole.restype = wt.BOOL
+kernel32.GetConsoleWindow.argtypes = []
 kernel32.GetConsoleWindow.restype = wt.HWND
 
+shell32.IsUserAnAdmin.argtypes = []
 shell32.IsUserAnAdmin.restype = wt.BOOL
 shell32.ShellExecuteW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_int]
+shell32.ShellExecuteW.restype = ctypes.c_void_p
 
 
 # ---- 窗口 ----
@@ -169,6 +216,105 @@ def monitors():
     return out
 
 
+# ---- DPI 与 DWM 无边框窗口支持 ----
+def enable_dpi_awareness():
+    try:
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = wt.BOOL
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        shcore = ctypes.WinDLL("shcore")
+        shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+        shcore.SetProcessDpiAwareness.restype = ctypes.c_long
+        shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def get_hwnd_from_tk(tk_window) -> int:
+    wid = tk_window.winfo_id()
+    parent = user32.GetParent(wid)
+    return int(parent or wid)
+
+
+def setup_frameless_taskbar_window(hwnd: int):
+    try:
+        style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+        user32.SetWindowLongW(hwnd, GWL_STYLE, style | WS_MINIMIZEBOX | WS_SYSMENU)
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        ex = (ex | WS_EX_APPWINDOW) & (~WS_EX_TOOLWINDOW)
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
+        user32.SetWindowPos(
+            hwnd, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+    except Exception:
+        pass
+
+
+def apply_dwm_attributes(hwnd: int, dark: bool = True, round_corners: bool = True,
+                         border_rgb=None, extend_shadow: bool = True):
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi")
+        dwmapi.DwmSetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+    except Exception:
+        return
+
+    try:
+        val = ctypes.c_int(1 if dark else 0)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
+
+    if round_corners:
+        try:
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND
+            dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        except Exception:
+            pass
+
+    if border_rgb is not None:
+        try:
+            r, g, b = border_rgb
+            colorref = ctypes.c_uint32((b << 16) | (g << 8) | r)
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(colorref), ctypes.sizeof(colorref))
+        except Exception:
+            pass
+
+    if extend_shadow:
+        try:
+            dwmapi.DwmExtendFrameIntoClientArea.argtypes = [wt.HWND, ctypes.POINTER(MARGINS)]
+            dwmapi.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
+            margins = MARGINS(0, 0, 0, 1)
+            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+        except Exception:
+            pass
+
+
+def minimize_window(hwnd: int):
+    try:
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+    except Exception:
+        pass
+
+
+def restore_window(hwnd: int):
+    try:
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
 # ---- 进程 ----
 def list_processes():
     """[(pid, exe_name), ...]"""
@@ -200,6 +346,13 @@ def terminate_process(handle) -> bool:
     return bool(kernel32.TerminateProcess(handle, 1))
 
 
+def wait_for_single_object(handle, timeout_ms: int = 1500) -> int:
+    try:
+        return int(kernel32.WaitForSingleObject(handle, timeout_ms))
+    except Exception:
+        return -1
+
+
 def close_handle(handle):
     try:
         kernel32.CloseHandle(handle)
@@ -217,7 +370,7 @@ def is_admin() -> bool:
 
 def shell_execute_runas(exe, params, cwd=None) -> int:
     rc = shell32.ShellExecuteW(None, "runas", exe, params, cwd or os.path.dirname(exe), 1)
-    return int(rc)
+    return int(rc or 0)
 
 
 def message_box(text, title="SeewoUnlock", flags=0x40) -> int:

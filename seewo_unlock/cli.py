@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from . import (config, daemon, detect, elevate, log, paths, persist, tray,
+from . import (config, daemon, detect, elevate, log, paths, persist,
                win32, __version__)
 
 
@@ -27,11 +27,13 @@ def _out(text=""):
 def _build_parser():
     p = argparse.ArgumentParser(
         prog="SeewoUnlock",
-        description="希沃管家锁屏常驻处置工具（检测锁屏窗 → 拆内核保护 → 断守护 → 杀进程 → 窗口兜底）",
+        description="希沃管家锁屏常驻处置工具（Liquid Glass 控制中心 · 检测 → 卸内核保护 → 断守护 → 杀进程 → 窗口兜底）",
         add_help=True)
     p.add_argument("--version", action="store_true", help="显示版本")
-    p.add_argument("-w", "--watch", action="store_true", help="前台常驻（无托盘，计划任务用）")
-    p.add_argument("-t", "--tray", action="store_true", help="常驻 + 托盘（默认行为）")
+    p.add_argument("-w", "--watch", action="store_true", help="无界面后台常驻（计划任务用）")
+    p.add_argument("-t", "--tray", action="store_true", help="仅托盘 + 常驻（不打开主窗口）")
+    p.add_argument("--ui", action="store_true", help="打开 Liquid Glass 控制中心（默认行为）")
+    p.add_argument("--minimized", action="store_true", help="启动后隐藏主窗口到系统托盘")
     p.add_argument("-o", "--once", action="store_true", help="处置一次后退出")
     p.add_argument("-s", "--status", action="store_true", help="打印当前状态")
     p.add_argument("--install", action="store_true", help="安装开机自启并后台运行")
@@ -77,11 +79,24 @@ def main(argv=None):
         cfg["IpcUnlock"] = 1
         args.once = True
 
-    privileged = args.install or args.uninstall or args.once or args.watch or args.tray         or not any([args.install, args.uninstall, args.once, args.watch, args.tray])
+    is_gui_launch = args.ui or not any([args.install, args.uninstall, args.once, args.watch, args.tray, args.dry_run])
+    privileged = (
+        args.install or args.uninstall or args.once or args.watch or args.tray or is_gui_launch
+    )
 
     if privileged and not args.dry_run and not args.no_elevate:
-        if not elevate.ensure_admin(argv, dry_run=args.dry_run):
+        elev_state = elevate.try_elevate(argv)
+        if elev_state == "relaunched":
             return 0
+        if elev_state in ("cancelled", "already_tried"):
+            if not is_gui_launch:
+                msg = "需要管理员权限才能执行该操作（UAC 已取消或提权未生效）。"
+                _out(msg)
+                if not args.no_ui and not _has_console():
+                    win32.message_box(msg, "SeewoUnlock")
+                return 2
+            # GUI 模式在提权被拒绝时以受限只读模式打开，方便用户在界面里看状态或重试提权
+            logger.warning("提权未生效（%s），以普通权限进入 UI", elev_state)
 
     logger.info("启动: argv=%s admin=%s", argv, win32.is_admin())
 
@@ -103,7 +118,8 @@ def main(argv=None):
         _out(f"安装自启: {ok}")
         _out(f"程序副本: {exe}")
         _out(f"配置目录: {paths.data_dir()}")
-        _spawn_background(exe)
+        if ok:
+            _spawn_background(exe)
         return 0 if ok else 2
 
     if args.once or args.dry_run:
@@ -125,12 +141,38 @@ def main(argv=None):
         _out(f"守护退出: {reason}")
         return 0
 
-    # 默认：托盘 + 守护
+    if args.tray:
+        from . import tray
+        if tray.available():
+            tray.run(cfg)
+            return 0
+        _out("未安装 pystray/Pillow，退化为无托盘常驻。")
+        reason = daemon.watch(cfg)
+        _out(f"守护退出: {reason}")
+        return 0
+
+    # 默认：Liquid Glass 桌面控制中心（可用时）
+    if not args.no_ui:
+        from . import tray, ui
+        if ui.available():
+            use_tray = cfg.as_bool("TrayOnStart") and tray.available()
+            ui.run_app(
+                cfg,
+                start_watch=True,
+                start_hidden=args.minimized,
+                with_tray=use_tray,
+            )
+            return 0
+
+    from . import tray
     if cfg.as_bool("TrayOnStart") and tray.available():
         tray.run(cfg)
         return 0
 
-    _out("未安装 pystray/Pillow，退化为无托盘常驻。")
+    if not cfg.as_bool("TrayOnStart"):
+        _out("配置 TrayOnStart=0，以无界面常驻模式运行。")
+    else:
+        _out("UI/托盘组件不可用，退化为无界面常驻模式。")
     reason = daemon.watch(cfg)
     _out(f"守护退出: {reason}")
     return 0
@@ -138,6 +180,7 @@ def main(argv=None):
 
 def cmd_status(no_ui=False) -> int:
     snap = detect.scan(deep=True)
+    logon, boot = persist.task_status()
     lines = [
         f"SeewoUnlock v{__version__}",
         f"管理员: {'是' if snap.is_admin else '否（fltmc/服务操作需要管理员）'}",
@@ -150,19 +193,24 @@ def cmd_status(no_ui=False) -> int:
     lines.append("minifilter: " + (", ".join(snap.filters) or "无"))
     lines.append("服务: " + (", ".join(snap.services) or "无"))
     lines.append("驱动: " + (", ".join(snap.drivers) or "无"))
-    lines.append("计划任务: " + ("已安装" if persist.query().strip() else "未安装"))
+    lines.append(f"计划任务: ONSTART={'已安装' if boot else '未安装'} / ONLOGON={'已安装' if logon else '未安装'}")
+
+    snapshot_text = "\n".join(lines)
+    display_lines = list(lines)
     try:
-        with open(paths.status_file(), "r", encoding="utf-8") as f:
-            lines.append("--- 上次结果 ---")
-            lines.append(f.read().strip())
+        with open(paths.report_file(), "r", encoding="utf-8") as f:
+            last_report = f.read().strip()
+        if last_report:
+            display_lines.append("--- 上次处置结果 ---")
+            display_lines.append(last_report)
     except Exception:
         pass
 
-    text = "\n".join(lines)
+    text = "\n".join(display_lines)
     _out(text)
     try:
         with open(paths.status_file(), "w", encoding="utf-8") as f:
-            f.write(text + "\n")
+            f.write(snapshot_text + "\n")
     except Exception:
         pass
     if not no_ui and not _has_console():

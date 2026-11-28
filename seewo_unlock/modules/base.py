@@ -4,10 +4,11 @@ from .. import detect, log
 
 
 class Context:
-    def __init__(self, cfg, snap, dry_run=False):
+    def __init__(self, cfg, snap, dry_run=False, force=False):
         self.cfg = cfg
         self.snap = snap
         self.dry_run = dry_run
+        self.force = force
         self.notes = []
 
     def note(self, msg):

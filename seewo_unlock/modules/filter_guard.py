@@ -19,7 +19,7 @@ class FilterGuardModule(Module):
 
         targets = list(ctx.snap.filters)
         if not targets:
-            targets = [f for f in detect.list_filters() if detect._matches(f, detect.FILTER_HINTS)]
+            targets = [f for f in detect.list_filters() if detect.matches(f, detect.FILTER_HINTS)]
         if not targets:
             ctx.note("没有发现希沃 minifilter（未安装或已卸载）")
             return True
@@ -32,7 +32,7 @@ class FilterGuardModule(Module):
             res = shell.fltmc("unload", name)
             if not res.ok:
                 res = shell.sc("stop", name)
-            still = name in detect.list_filters()
+            still = name.lower() in {f.lower() for f in detect.list_filters()}
             ctx.note(f"unload {name} -> {'ok' if res.ok else 'fail'}, 仍在列表={still} ({res})")
             if still:
                 all_ok = False

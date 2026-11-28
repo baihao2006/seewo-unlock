@@ -1,27 +1,32 @@
 # -*- coding: utf-8 -*-
-"""生成 assets/app.ico（黑白棋盘 + 蓝色块，和旧脚本托盘图标同风格）。"""
+"""生成 Liquid Glass 风格的 assets/app.ico 与 assets/app-icon.png。"""
 import os
-
-from PIL import Image, ImageDraw
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "assets", "app.ico")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from seewo_unlock.ui.icon import build_icon_image  # noqa: E402
+
+OUT_ICO = os.path.join(ROOT, "assets", "app.ico")
+OUT_PNG = os.path.join(ROOT, "assets", "app-icon.png")
 
 
-def build(size=64):
-    img = Image.new("RGB", (size, size), "black")
-    d = ImageDraw.Draw(img)
-    h = size // 2
-    d.rectangle((h, 0, size, h), fill="white")
-    d.rectangle((0, h, h, size), fill="white")
-    d.rectangle((size // 4, size // 4, size * 3 // 4, size * 3 // 4), fill=(0, 128, 255))
-    return img
+def build(size=256):
+    return build_icon_image(size=size)
 
 
 def main():
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    build().save(OUT, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print("icon ->", OUT)
+    os.makedirs(os.path.dirname(OUT_ICO), exist_ok=True)
+    img256 = build_icon_image(size=256)
+    img256.save(
+        OUT_ICO,
+        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+    )
+    img256.save(OUT_PNG)
+    print("icon ->", OUT_ICO)
+    print("png  ->", OUT_PNG)
 
 
 if __name__ == "__main__":

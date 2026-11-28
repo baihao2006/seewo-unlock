@@ -21,9 +21,9 @@ FILTER_HINTS = ("seewo", "kelitelady", "swfreeze", "swfrz")
 # 服务名 / ImagePath 关键字（管理代理 + 自保护驱动）
 SERVICE_HINTS = ("seewo", "kelitelady", "swfreeze", "swfrz", "zorowall", "swzoro", "swace", "swbrook")
 
-# 明确不动的：希沃白板 / EasiNote 等教学软件，误停会影响上课
+# 明确不动的：希沃白板 / EasiNote 等教学软件，以及自身服务名
 SERVICE_EXCLUDE = ("easinote", "easiupdate", "easiagent", "easibrowser", "easilive",
-                   "easiclass", "seewonote", "seewoboard")
+                   "easiclass", "seewonote", "seewoboard", "seewoguardian", "seewounlock")
 
 
 class LockWindow:
@@ -75,10 +75,15 @@ def _matches(text, hints):
     return any(h in t for h in hints)
 
 
+matches = _matches
+
+
 def _covers(rect, mons, tol=8):
     l, t, r, b = rect
     for (ml, mt, mr, mb) in mons:
-        if abs(l - ml) <= tol and abs(t - mt) <= tol and abs(r - mr) <= tol and abs(b - mb) <= tol:
+        exact = abs(l - ml) <= tol and abs(t - mt) <= tol and abs(r - mr) <= tol and abs(b - mb) <= tol
+        encloses = l <= ml + tol and t <= mt + tol and r >= mr - tol and b >= mb - tol
+        if exact or encloses:
             return True
     return False
 
@@ -86,13 +91,16 @@ def _covers(rect, mons, tol=8):
 def list_filters():
     res = shell.fltmc("filters")
     names = []
-    if res.timeout:
+    if res.timeout or not res.ok:
         return names
+    in_table = False
     for raw in res.out.splitlines():
         line = raw.strip()
-        if not line or line.lower().startswith("filter name") or line.startswith("---"):
+        if not line:
             continue
-        if "filter listing failed" in line.lower():
+        if not in_table:
+            if set(line.replace(" ", "")) <= {"-"} and "---" in line:
+                in_table = True
             continue
         parts = line.split()
         if len(parts) >= 2:
@@ -154,7 +162,7 @@ def scan(deep=False) -> Snapshot:
             if not win32.is_visible(hwnd):
                 continue
             cls = win32.window_class(hwnd)
-            if "chromewidgetwin" not in cls.lower():
+            if "chromewidgetwin" not in cls.lower().replace("_", ""):
                 continue
             rect = win32.window_rect(hwnd)
             if not rect:
@@ -167,9 +175,9 @@ def scan(deep=False) -> Snapshot:
             title = win32.window_title(hwnd)
             fullscreen = _covers(rect, mons)
 
-            # 强信号：归属进程就是希沃助手；弱信号：空标题 + 置顶 + 覆盖整屏
+            # 强信号：归属进程就是希沃助手；弱信号：空标题 + 工具窗 + 置顶 + 覆盖整屏
             is_seewo = proc.lower() == "seewoserviceassistant.exe"
-            if fullscreen and topmost and (is_seewo or not title.strip()):
+            if fullscreen and topmost and (is_seewo or (not title.strip() and tool)):
                 snap.lock_windows.append(LockWindow(hwnd, pid, proc, cls, title, rect, topmost, tool))
         except Exception:
             continue
