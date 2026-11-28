@@ -14,3 +14,5 @@
 """
 
 __version__ = "2.1.0"
+AUTHOR_URL = "https://github.com/baihao2006"
+REPO_URL = "https://github.com/baihao2006/seewo-unlock"

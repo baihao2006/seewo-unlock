@@ -100,6 +100,18 @@ def draw_glyph(kind: str, size: int, color_rgba: tuple[int, int, int, int]) -> I
     elif kind == "arrow":
         d.line([(S * 0.20, cy), (S * 0.78, cy)], fill=color_rgba, width=lw)
         d.line([(S * 0.60, S * 0.32), (S * 0.80, cy), (S * 0.60, S * 0.68)], fill=color_rgba, width=lw)
+    elif kind == "user":
+        hr = S * 0.16
+        d.ellipse((cx - hr, S * 0.18, cx + hr, S * 0.18 + hr * 2), outline=color_rgba, width=lw)
+        d.arc((S * 0.20, S * 0.54, S * 0.80, S * 1.06), start=195, end=345, fill=color_rgba, width=lw)
+    elif kind == "repo":
+        # 极简 Git 分支节点图标
+        nr = S * 0.09
+        d.ellipse((S * 0.26 - nr, S * 0.24 - nr, S * 0.26 + nr, S * 0.24 + nr), outline=color_rgba, width=lw)
+        d.ellipse((S * 0.26 - nr, S * 0.76 - nr, S * 0.26 + nr, S * 0.76 + nr), outline=color_rgba, width=lw)
+        d.ellipse((S * 0.72 - nr, S * 0.36 - nr, S * 0.72 + nr, S * 0.36 + nr), outline=color_rgba, width=lw)
+        d.line([(S * 0.26, S * 0.34), (S * 0.26, S * 0.66)], fill=color_rgba, width=lw)
+        d.line([(S * 0.72, S * 0.46), (S * 0.72, S * 0.56), (S * 0.26, S * 0.62)], fill=color_rgba, width=lw)
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 

@@ -31,7 +31,7 @@ def _rgb_tuple(hex_color: str) -> tuple[int, int, int]:
 
 def _pill_with_text(surface, engine, backdrop, box, theme, mood, variant, text,
                     text_color, font_size=12, bold=True, hover_key=None, hovered=False,
-                    callback=None, radius=None, dot_rgb=None):
+                    callback=None, radius=None, dot_rgb=None, glyph_kind=None):
     sbox = surface.sbox(box)
     img, pos = engine.glass_pill(
         backdrop, sbox, theme=theme, mood=mood, variant=variant,
@@ -40,7 +40,18 @@ def _pill_with_text(surface, engine, backdrop, box, theme, mood, variant, text,
     surface.draw_image(img, pos)
     x1, y1, x2, y2 = box
     cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-    if dot_rgb is not None:
+    if glyph_kind is not None:
+        gs = surface.s(13)
+        g_rgba = (*_rgb_tuple(text_color), 235)
+        g = engine.glyph(glyph_kind, gs, g_rgba)
+        gx = surface.s(x1 + 11)
+        gy = surface.s(cy) - gs // 2
+        surface.draw_image(g, (gx, gy))
+        surface.draw_text(
+            x1 + 28, cy, text, size=font_size, color=text_color, bold=bold,
+            anchor="w", max_width=max(20, int(x2 - x1 - 34)),
+        )
+    elif dot_rgb is not None:
         dot = engine.badge_dot(max(5, surface.s(6)), dot_rgb, glow=True)
         dx = surface.s(x1 + 10)
         dy = surface.s(cy) - dot.height // 2
@@ -224,6 +235,24 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
     dot = engine.badge_dot(max(5, surface.s(6)), _rgb_tuple(status_col), glow=True)
     surface.draw_image(dot, (surface.s(104), surface.s(117) - dot.height // 2))
     surface.draw_text(122, 117, status_lbl, size=12, color=status_col, bold=True, anchor="w")
+
+    # 右上角轻量开源链接胶囊（与状态行居中对齐）
+    _pill_with_text(
+        surface, engine, backdrop, (406, 103, 492, 129), theme, mood,
+        "secondary", "作者主页",
+        th["text_primary"] if hover == "act:open_author" else th["text_secondary"],
+        font_size=11, bold=False, hover_key="act:open_author",
+        hovered=(hover == "act:open_author"), callback=cb.get("act:open_author"),
+        radius=13, glyph_kind="user",
+    )
+    _pill_with_text(
+        surface, engine, backdrop, (500, 103, 586, 129), theme, mood,
+        "secondary", "项目仓库",
+        th["text_primary"] if hover == "act:open_repo" else th["text_secondary"],
+        font_size=11, bold=False, hover_key="act:open_repo",
+        hovered=(hover == "act:open_repo"), callback=cb.get("act:open_repo"),
+        radius=13, glyph_kind="repo",
+    )
 
     surface.draw_text(106, 134, title_txt, size=21, color=th["text_primary"], bold=True, max_width=478)
 
@@ -656,10 +685,27 @@ def _render_settings(surface, engine, backdrop, th, theme, mood, hover, state, c
     )
 
     _draw_stepper_row(surface, engine, backdrop, th, theme, mood, hover,
-                      518, 438, 418, "WindowOpacity", "不透明度", f"{cfg.get('WindowOpacity', 96)}%", cb)
+                      518, 434, 418, "WindowOpacity", "不透明度", f"{cfg.get('WindowOpacity', 96)}%", cb)
 
-    surface.draw_text(518, 496, f"数据目录: {state.get('data_dir', '')}",
+    surface.draw_text(518, 474, f"数据目录: {state.get('data_dir', '')}",
                       size=11, color=th["text_muted"], max_width=418)
+
+    _pill_with_text(
+        surface, engine, backdrop, (518, 502, 721, 534), theme, mood,
+        "secondary", "作者 GitHub (baihao2006)",
+        th["text_primary"] if hover == "act:open_author_cfg" else th["text_secondary"],
+        font_size=11, bold=True, hover_key="act:open_author_cfg",
+        hovered=(hover == "act:open_author_cfg"), callback=cb.get("act:open_author"),
+        radius=16, glyph_kind="user",
+    )
+    _pill_with_text(
+        surface, engine, backdrop, (733, 502, 936, 534), theme, mood,
+        "secondary", "项目仓库 (seewo-unlock)",
+        th["text_primary"] if hover == "act:open_repo_cfg" else th["text_secondary"],
+        font_size=11, bold=True, hover_key="act:open_repo_cfg",
+        hovered=(hover == "act:open_repo_cfg"), callback=cb.get("act:open_repo"),
+        radius=16, glyph_kind="repo",
+    )
 
     # Bottom Save Bar
     sbar = (24, 562, 956, 616)

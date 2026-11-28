@@ -7,11 +7,12 @@
 检测并解除希沃管家全屏锁屏的 Windows 常驻工具。
 
 [![Version](https://img.shields.io/badge/v2.1.0-0A84FF?style=flat-square)](https://github.com/baihao2006/seewo-unlock)
-[![Platform](https://img.shields.io/badge/Windows%2010%20%2F%2011-1F2937?style=flat-square)](#快速开始)
-[![Python](https://img.shields.io/badge/Python%203.10%2B%20·%20ctypes-334155?style=flat-square)](#快速开始)
+[![Author](https://img.shields.io/badge/Author-baihao2006-111827?style=flat-square&logo=github)](https://github.com/baihao2006)
+[![Repo](https://img.shields.io/badge/Repo-seewo--unlock-1F2937?style=flat-square&logo=github)](https://github.com/baihao2006/seewo-unlock)
+[![Platform](https://img.shields.io/badge/Windows%2010%20%2F%2011-334155?style=flat-square)](#快速开始)
 [![Build](https://img.shields.io/badge/Single%20EXE-0F766E?style=flat-square)](#打包构建)
 
-[界面](#界面) · [处置流程](#处置流程) · [快速开始](#快速开始) · [命令行参数](#命令行参数) · [配置说明](#配置说明) · [排错](#常见问题排错)
+[界面](#界面) · [处置流程](#处置流程) · [快速开始](#快速开始) · [命令行参数](#命令行参数) · [配置说明](#配置说明) · [作者主页](https://github.com/baihao2006) · [项目仓库](https://github.com/baihao2006/seewo-unlock)
 
 </div>
 

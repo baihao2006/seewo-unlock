@@ -4,8 +4,10 @@ import datetime
 import os
 import queue
 import threading
+import webbrowser
 
-from .. import config, daemon, detect, elevate, fixer, log, paths, persist, win32, __version__
+from .. import (AUTHOR_URL, REPO_URL, config, daemon, detect, elevate, fixer,
+                log, paths, persist, win32, __version__)
 from .glass import GlassEngine, THEMES
 from .renderer import PIPELINE_META, filter_log_entries, render_ui
 from .widgets import LOGICAL_H, LOGICAL_W, TkCanvasSurface
@@ -166,6 +168,8 @@ class SeewoGlassApp:
         cb["act:install"] = self._install_autostart
         cb["act:uninstall"] = self._uninstall_autostart
         cb["act:opendir"] = self._open_data_dir
+        cb["act:open_author"] = lambda: self._open_url(AUTHOR_URL, "作者 GitHub 主页")
+        cb["act:open_repo"] = lambda: self._open_url(REPO_URL, "项目仓库")
 
         for key in (
             "UnloadFilters", "DisableServices", "ClearServiceRecovery",
@@ -566,6 +570,18 @@ class SeewoGlassApp:
             os.startfile(paths.data_dir())
         except Exception:
             self.show_toast("无法打开目录: " + paths.data_dir())
+
+    def _open_url(self, url: str, label: str):
+        try:
+            if not webbrowser.open(url):
+                os.startfile(url)
+            self.show_toast(f"已在浏览器打开{label}")
+        except Exception:
+            try:
+                os.startfile(url)
+                self.show_toast(f"已在浏览器打开{label}")
+            except Exception:
+                self.show_toast("无法打开链接: " + url)
 
     def _request_elevate(self):
         if win32.is_admin():

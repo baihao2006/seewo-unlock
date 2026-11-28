@@ -277,6 +277,25 @@ class CoreRegressionTests(unittest.TestCase):
                         for _ in range(10):
                             app._on_wheel(ev)
                         self.assertEqual(app.log_offset, 7)
+
+                    # 4. 验证作者 GitHub 主页与项目仓库按钮存在且点击打开正确链接
+                    app._switch_tab("overview")
+                    app.root.update()
+                    ov_keys = {h["hover_key"] for h in app.surface._hits if h["hover_key"]}
+                    self.assertIn("act:open_author", ov_keys)
+                    self.assertIn("act:open_repo", ov_keys)
+
+                    app._switch_tab("settings")
+                    app.root.update()
+                    cfg_keys = {h["hover_key"] for h in app.surface._hits if h["hover_key"]}
+                    self.assertIn("act:open_author_cfg", cfg_keys)
+                    self.assertIn("act:open_repo_cfg", cfg_keys)
+
+                    with mock.patch("webbrowser.open", return_value=True) as wb:
+                        app._callbacks["act:open_author"]()
+                        app._callbacks["act:open_repo"]()
+                        wb.assert_any_call("https://github.com/baihao2006")
+                        wb.assert_any_call("https://github.com/baihao2006/seewo-unlock")
                 finally:
                     app.quit_app()
 
