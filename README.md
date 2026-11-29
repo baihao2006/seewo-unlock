@@ -6,13 +6,13 @@
 
 检测并解除希沃管家全屏锁屏的 Windows 常驻工具。
 
-[![Version](https://img.shields.io/badge/v2.1.0-0A84FF?style=flat-square)](https://github.com/baihao2006/seewo-unlock)
+[![Version](https://img.shields.io/badge/v2.2.0-0A84FF?style=flat-square)](https://github.com/baihao2006/seewo-unlock)
 [![Author](https://img.shields.io/badge/Author-baihao2006-111827?style=flat-square&logo=github)](https://github.com/baihao2006)
 [![Repo](https://img.shields.io/badge/Repo-seewo--unlock-1F2937?style=flat-square&logo=github)](https://github.com/baihao2006/seewo-unlock)
 [![Platform](https://img.shields.io/badge/Windows%2010%20%2F%2011-334155?style=flat-square)](#快速开始)
 [![Build](https://img.shields.io/badge/Single%20EXE-0F766E?style=flat-square)](#打包构建)
 
-[界面](#界面) · [处置流程](#处置流程) · [快速开始](#快速开始) · [命令行参数](#命令行参数) · [配置说明](#配置说明) · [作者主页](https://github.com/baihao2006) · [项目仓库](https://github.com/baihao2006/seewo-unlock)
+[界面](#界面) · [处置流程](#处置流程) · [快速开始](#快速开始) · [命令行参数](#命令行参数) · [配置说明](#配置说明) · [免责声明](#免责声明) · [作者主页](https://github.com/baihao2006) · [项目仓库](https://github.com/baihao2006/seewo-unlock)
 
 </div>
 
@@ -25,8 +25,8 @@
   <img src="assets/preview-light.png" alt="SeewoUnlock Light UI" width="49%" />
 </p>
 
-- **控制中心与托盘联动**：提供总览、处置、配置与实时日志 4 个标签页，支持深色 / 浅色主题与透明窗口调节，关闭窗口后可在系统托盘后台轮询。
-- **双工作模式**：`OnDemand` 仅在检测到锁屏窗口时出手；`Preemptive` 在希沃管控进程或过滤驱动出现时立即压制。
+- **控制中心与托盘联动**：极简液态玻璃（Liquid Glass）界面，提供总览、处置、配置与实时日志 4 个标签页，支持深色 / 浅色主题与透明窗口调节，关闭窗口后在系统托盘后台轮询。
+- **默认主动守护**：默认启用 `Preemptive` 主动守护模式，希沃管控进程或内核过滤驱动一出现即自动压制；也可随时切换为 `OnDemand` 按需触发模式。
 - **教学组件保护**：服务与驱动扫描自动排除 `EasiNote`（希沃白板）、`EasiLive`、`SeewoNote`、`SeewoBoard` 等教学软件，避免影响正常授课。
 - **纯 `ctypes` 交付**：Win32 / DWM 全部基于 Python 标准库 `ctypes` 封装，不依赖 `pywin32`，可通过 PyInstaller 打包为单个 `SeewoUnlock.exe`。
 
@@ -98,7 +98,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean -Console
 | :--- | :--- |
 | （无参数） / `--ui` | 启动控制中心并运行后台守护（按配置联动托盘） |
 | `--minimized` | 启动后直接隐藏主窗口到系统托盘 |
-| `-w`, `--watch` | 无界面后台常驻（供计划任务在 Session 0 调用） |
+| `-w`, `--watch` | 无界面后台常驻 |
+| `--boot-watch` | 开机 `SYSTEM` 底层常驻守卫（独立互斥锁，交互守护运行时自动让位） |
+| `--autostart` | Windows 注册表 `Run` 启动项入口（协同计划任务免 UAC 去重并在异常时兜底拉起） |
 | `-t`, `--tray` | 仅运行系统托盘与后台守护 |
 | `-o`, `--once` | 执行一次处置后退出（搭配 `-f` / `--force` 强制执行） |
 | `--dry-run` | 仅输出将执行的动作，不做实际改动 |
@@ -116,9 +118,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean -Console
 
 | 配置键 | 默认值 | 说明 |
 | :--- | :---: | :--- |
-| `Mode` | `OnDemand` | `OnDemand`（检测到锁屏时触发）/ `Preemptive`（希沃进程或过滤器出现即压制） |
+| `Mode` | `Preemptive` | `Preemptive`（默认，主动守护：发现希沃进程或驱动即压制）/ `OnDemand`（按需触发：仅检测到锁屏时动手） |
 | `PollSeconds` | `3` | `OnDemand` 模式轮询间隔（秒） |
-| `PollWhenPreemptive` | `5` | `Preemptive` 模式轮询间隔（秒） |
+| `PollWhenPreemptive` | `3` | `Preemptive` 主动守护模式轮询间隔（秒） |
 | `UnloadFilters` | `1` | 卸载希沃 Minifilter 驱动 |
 | `DisableServices` | `1` | 停用并禁用希沃守护服务（自动保护白板组件） |
 | `ClearServiceRecovery` | `1` | 清空服务失败重启策略（`sc failure reset= 0`） |
@@ -132,6 +134,18 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean -Console
 | `Theme` | `dark` | 界面主题：`dark`（深色）/ `light`（浅色） |
 | `WindowOpacity` | `96` | 窗口不透明度（`84`–`100`） |
 | `LogMaxKB` | `2048` | 滚动日志文件 `guardian.log` 上限（KB） |
+
+---
+
+## 免责声明
+
+> [!WARNING]
+> **本软件及源代码仅供计算机安全技术研究、逆向分析学习与个人技术交流使用，严禁用于任何非法用途或未经授权的设备。**
+
+1. **学习交流定位**：本项目旨在记录与交流 Windows 进程管理、Minifilter 驱动交互、计划任务与桌面界面开发等技术实现，不针对任何特定厂商或产品提供商业替代、破解或破坏性服务。
+2. **合法授权前提**：请仅在本人拥有合法所有权或明确管理授权的设备上测试与学习；严禁在未经设备所有者/管理员许可的学校、企业或公共设备上运行。
+3. **风险自担**：涉及系统服务、内核驱动与进程终止的操作可能引发管理端离线告警、系统异常或数据丢失。使用、修改或传播本项目所产生的一切直接或间接后果均由使用者自行承担，作者不对任何损失或法律责任负责。
+4. **合规与下架**：下载、编译或运行本仓库代码即视为你已阅读并同意本声明；如本项目无意中涉及第三方合法权益，请通过 GitHub 仓库 Issue 联系作者处理。
 
 ---
 
@@ -203,13 +217,11 @@ seewo-unlock/
 </details>
 
 <details>
-<summary><b>更新记录 (v2.1.0)</b></summary>
+<summary><b>更新记录 (v2.2.0)</b></summary>
 
-- 新增图形控制中心与重绘图标：支持深色 / 浅色双主题、7 阶段进度看板、可视化配置热保存、实时日志终端与异步托盘联动。
-- 修复 `detect.py` 中 `Chrome_WidgetWin_1` 类名下划线导致漏检锁屏窗的问题，以及非英文系统 `fltmc filters` 解析误判问题。
-- 修复 `cli.py --status` 反复嵌套追加 `--- 上次处置结果 ---` 的问题，拆分独立的 `last_report.txt` 与 `status.txt`。
-- 修复 `paths.py` 源码路径上溯多一层目录与 `C:ProgramData` 缺少反斜杠的问题。
-- 修复 `elevate.py` 提权取消循环隐患及 `win32.py` 64 位 `ctypes` 签名定义。
-- 修复 `daemon.py` 互斥锁句柄泄漏、`Preemptive` 轮询间隔不生效及并发执行竞态，并优化各处置模块稳定性。
+- **三层开机自启与启动项权限**：结合 `ONSTART`（`SYSTEM` 独立互斥锁底层常驻 `--boot-watch`，覆盖延迟启动与登录前场景）、`ONLOGON`（当前用户 SID 交互式免 UAC 管理员自启）与 Windows 注册表 `Run`（写入 `HKLM\...\Run` + `StartupApproved\Run` 已启用状态，确保在 Windows「任务管理器 → 启动」与「设置 → 应用 → 启动」清晰可见；非管理员亦支持用户级 `HKCU\Run` 自启）。
+- **修复日志中文乱码**：修复 Python UTF-8 模式下 `shell.py` 误用 UTF-8 解码 Windows CP936/GBK 命令输出的问题；`guardian.log` / `config.ini` / 报告文件在新建时写入 UTF-8 BOM 兼容记事本；日志面板正文改用 `Microsoft YaHei UI` 并兼容历史混合编码行读取。
+- **默认开启主动守护**：`Mode` 默认改为 `Preemptive`（`PollWhenPreemptive=3`），启动首轮即深度巡检过滤驱动与希沃进程。
+- **极简高雅界面重构**：总览页精简为一体化主控舞台（内嵌主动守护与开机自启双开关）、四栏细线遥测条、极简 7 节点链路带与开放式页脚，顶栏窗口按钮改为无框悬停玻璃态；新增单实例唤醒防重复托盘图标、`TrayOnStart` 配置热生效、Win32 原生多屏流畅拖拽，并修复 `FilterGuard` 查询失败误报成功、进程退出竞态及代理环境下 CDP 环回连接受阻等问题。
 
 </details>

@@ -4,6 +4,7 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 
 from . import (config, daemon, detect, elevate, log, paths, persist,
                win32, __version__)
@@ -31,6 +32,9 @@ def _build_parser():
         add_help=True)
     p.add_argument("--version", action="store_true", help="显示版本")
     p.add_argument("-w", "--watch", action="store_true", help="无界面后台常驻（计划任务用）")
+    p.add_argument("--boot", action="store_true", help="开机早期压制后退出")
+    p.add_argument("--boot-watch", action="store_true", help="开机 SYSTEM 底层常驻守卫（ONSTART 任务用）")
+    p.add_argument("--autostart", action="store_true", help="Windows 注册表 Run 启动项入口（协同计划任务去重）")
     p.add_argument("-t", "--tray", action="store_true", help="仅托盘 + 常驻（不打开主窗口）")
     p.add_argument("--ui", action="store_true", help="打开 Liquid Glass 控制中心（默认行为）")
     p.add_argument("--minimized", action="store_true", help="启动后隐藏主窗口到系统托盘")
@@ -79,9 +83,13 @@ def main(argv=None):
         cfg["IpcUnlock"] = 1
         args.once = True
 
-    is_gui_launch = args.ui or not any([args.install, args.uninstall, args.once, args.watch, args.tray, args.dry_run])
+    is_gui_launch = args.ui or not any([
+        args.install, args.uninstall, args.once, args.watch,
+        args.boot, args.boot_watch, args.autostart, args.tray, args.dry_run,
+    ])
     privileged = (
-        args.install or args.uninstall or args.once or args.watch or args.tray or is_gui_launch
+        args.install or args.uninstall or args.once or args.watch
+        or args.boot or args.boot_watch or args.tray or is_gui_launch
     )
 
     if privileged and not args.dry_run and not args.no_elevate:
@@ -113,14 +121,35 @@ def main(argv=None):
 
     if args.install:
         exe = persist.copy_self()
-        ok = persist.install(exe)
+        ok, detail = persist.install_detailed(exe, cfg)
         config.save(cfg)
-        _out(f"安装自启: {ok}")
+        _out(f"安装自启: {ok} ({detail})")
         _out(f"程序副本: {exe}")
         _out(f"配置目录: {paths.data_dir()}")
         if ok:
-            _spawn_background(exe)
+            _spawn_background(exe, cfg)
         return 0 if ok else 2
+
+    if args.boot:
+        ok = daemon.run_boot_sweep(cfg)
+        return 0 if ok else 1
+
+    if args.boot_watch:
+        reason = daemon.run_boot_watch(cfg)
+        _out(f"SYSTEM 守卫退出: {reason}")
+        return 0
+
+    if args.autostart:
+        # 注册表 Run 入口：等待最多 5 秒让计划任务免 UAC 管理员实例抢先就位；若已启动则静默退出，否则兜底拉起托盘
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if daemon.is_ui_running() or daemon.is_watch_running():
+                logger.info("检测到常驻实例已由计划任务启动，Run 入口正常退出")
+                return 0
+            time.sleep(0.4)
+        logger.info("未检测到计划任务常驻实例，由 Run 入口兜底启动托盘守护")
+        args.minimized = True
+        args.ui = True
 
     if args.once or args.dry_run:
         results, text = daemon.run_once(cfg, dry_run=args.dry_run, force=args.force)
@@ -151,11 +180,20 @@ def main(argv=None):
         _out(f"守护退出: {reason}")
         return 0
 
-    # 默认：Liquid Glass 桌面控制中心（可用时）
+    # 默认：Liquid Glass 桌面控制中心（单实例防重复托盘图标）
     if not args.no_ui:
+        if daemon.is_ui_running():
+            if not args.minimized:
+                daemon.signal_show_ui()
+                logger.info("检测到已有控制中心运行，已发送唤醒信号")
+            return 0
         from . import tray, ui
         if ui.available():
             use_tray = cfg.as_bool("TrayOnStart") and tray.available()
+            if args.minimized and not use_tray:
+                reason = daemon.watch(cfg)
+                _out(f"守护退出: {reason}")
+                return 0
             ui.run_app(
                 cfg,
                 start_watch=True,
@@ -180,7 +218,9 @@ def main(argv=None):
 
 def cmd_status(no_ui=False) -> int:
     snap = detect.scan(deep=True)
-    logon, boot = persist.task_status()
+    auto = persist.autostart_status()
+    logon, boot = auto["logon"], auto["boot"]
+    run_hklm, run_hkcu = auto["run_hklm"], auto["run_hkcu"]
     lines = [
         f"SeewoUnlock v{__version__}",
         f"管理员: {'是' if snap.is_admin else '否（fltmc/服务操作需要管理员）'}",
@@ -194,11 +234,12 @@ def cmd_status(no_ui=False) -> int:
     lines.append("服务: " + (", ".join(snap.services) or "无"))
     lines.append("驱动: " + (", ".join(snap.drivers) or "无"))
     lines.append(f"计划任务: ONSTART={'已安装' if boot else '未安装'} / ONLOGON={'已安装' if logon else '未安装'}")
+    lines.append(f"系统启动项(Run): HKLM={'已启用' if run_hklm else '未设置'} / HKCU={'已启用' if run_hkcu else '未设置'}")
 
     snapshot_text = "\n".join(lines)
     display_lines = list(lines)
     try:
-        with open(paths.report_file(), "r", encoding="utf-8") as f:
+        with open(paths.report_file(), "r", encoding="utf-8-sig") as f:
             last_report = f.read().strip()
         if last_report:
             display_lines.append("--- 上次处置结果 ---")
@@ -209,7 +250,7 @@ def cmd_status(no_ui=False) -> int:
     text = "\n".join(display_lines)
     _out(text)
     try:
-        with open(paths.status_file(), "w", encoding="utf-8") as f:
+        with open(paths.status_file(), "w", encoding="utf-8-sig") as f:
             f.write(snapshot_text + "\n")
     except Exception:
         pass
@@ -218,15 +259,35 @@ def cmd_status(no_ui=False) -> int:
     return 0
 
 
-def _spawn_background(exe):
-    """安装后立刻后台拉起来（脱离当前控制台）。"""
+def _spawn_background(exe, cfg=None):
+    """安装后立刻后台拉起（启用托盘时与登录自启一致，避免重复图标）。"""
+    if daemon.is_ui_running() or daemon.is_external_watch_running():
+        return
+    use_tray = cfg.as_bool("TrayOnStart") if cfg is not None else True
+    launch_args = ["--ui", "--minimized", "--no-elevate"] if use_tray else ["--watch", "--no-elevate"]
     try:
         if not getattr(sys, "frozen", False):
             script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "unlock.py"))
-            subprocess.Popen([sys.executable, script, "--watch"],
-                             creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS|NEW_PROCESS_GROUP
+            py = sys.executable
+            pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
+            if os.path.isfile(pyw):
+                py = pyw
+            subprocess.Popen(
+                [py, script] + launch_args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=0x00000008 | 0x00000200,  # DETACHED_PROCESS|NEW_PROCESS_GROUP
+            )
             return
-        subprocess.Popen([exe, "--watch"],
-                         creationflags=0x00000008 | 0x00000200)
+        subprocess.Popen(
+            [exe] + launch_args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=0x00000008 | 0x00000200,
+        )
     except Exception as e:  # noqa: BLE001
         log.get().warning("后台启动失败: %s", e)

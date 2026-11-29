@@ -12,7 +12,8 @@ from . import shell, win32
 # 希沃自家进程
 PROCESS_NAMES = {
     "seewocore.exe", "seewoability.exe", "seewoserviceassistant.exe",
-    "seewofreezeui.exe", "otatool.exe", "driverservice.exe", "seewohugolauncher.exe",
+    "seewofreezeui.exe", "seewofreezeupdateassist.exe", "seewoproxylayerservice.exe",
+    "otatool.exe", "driverservice.exe", "seewohugolauncher.exe",
 }
 
 # 自我保护 minifilter（ObRegisterCallbacks 剥 PROCESS_TERMINATE 的就是它）
@@ -88,11 +89,12 @@ def _covers(rect, mons, tol=8):
     return False
 
 
-def list_filters():
+def list_filters_checked() -> tuple[bool, list[str]]:
+    """返回 (query_ok, filter_names)，区分“确实无过滤器”与“fltmc 执行失败”。"""
     res = shell.fltmc("filters")
     names = []
     if res.timeout or not res.ok:
-        return names
+        return False, names
     in_table = False
     for raw in res.out.splitlines():
         line = raw.strip()
@@ -105,6 +107,11 @@ def list_filters():
         parts = line.split()
         if len(parts) >= 2:
             names.append(parts[0])
+    return True, names
+
+
+def list_filters():
+    _ok, names = list_filters_checked()
     return names
 
 
@@ -140,7 +147,10 @@ def _scan_services(snap):
                 continue
             if _matches(name, SERVICE_EXCLUDE) or _matches(image, SERVICE_EXCLUDE):
                 continue
-            is_driver = bool(stype & 0x1) or bool(stype & 0x2)
+            # 无 Type 值（如 SWAce 参数占位键）并非有效 SCM 服务或驱动，直接忽略
+            if stype == 0:
+                continue
+            is_driver = bool(stype & 0x0F)
             (snap.drivers if is_driver else snap.services).append(name)
     finally:
         try:

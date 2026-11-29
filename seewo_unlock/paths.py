@@ -80,3 +80,7 @@ def config_file() -> str:
 
 def stop_flag() -> str:
     return os.path.join(data_dir(), "stop.flag")
+
+
+def show_flag() -> str:
+    return os.path.join(data_dir(), "show.flag")

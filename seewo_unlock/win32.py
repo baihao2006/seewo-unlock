@@ -8,6 +8,7 @@ import sys
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 # ---- 常量 ----
 GWL_STYLE = -16
@@ -111,6 +112,26 @@ user32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC,
 user32.EnumDisplayMonitors.restype = wt.BOOL
 user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
 user32.GetMonitorInfoW.restype = wt.BOOL
+user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+user32.FindWindowW.restype = wt.HWND
+
+kernel32.GetCurrentProcess.argtypes = []
+kernel32.GetCurrentProcess.restype = wt.HANDLE
+kernel32.GetACP.argtypes = []
+kernel32.GetACP.restype = wt.UINT
+kernel32.GetOEMCP.argtypes = []
+kernel32.GetOEMCP.restype = wt.UINT
+kernel32.GetConsoleOutputCP.argtypes = []
+kernel32.GetConsoleOutputCP.restype = wt.UINT
+kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+kernel32.LocalFree.restype = wt.HLOCAL
+
+advapi32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+advapi32.OpenProcessToken.restype = wt.BOOL
+advapi32.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+advapi32.GetTokenInformation.restype = wt.BOOL
+advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR)]
+advapi32.ConvertSidToStringSidW.restype = wt.BOOL
 
 kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
 kernel32.OpenProcess.restype = wt.HANDLE
@@ -199,6 +220,13 @@ def show_window(hwnd, cmd) -> bool:
 
 def post_close(hwnd) -> bool:
     return bool(user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
+
+
+def find_window(cls_name: str, title: str | None = None) -> int:
+    try:
+        return int(user32.FindWindowW(cls_name, title) or 0)
+    except Exception:
+        return 0
 
 
 def monitors():
@@ -409,6 +437,81 @@ def _ensure_streams():
         sys.stderr = _NullWriter()
 
 
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wt.DWORD)]
+
+
+class _TOKEN_USER(ctypes.Structure):
+    _fields_ = [("User", _SID_AND_ATTRIBUTES)]
+
+
+def current_user_sid() -> str | None:
+    """获取当前进程令牌的用户 SID（如 S-1-5-21-...），不受中文用户名或微软账户名影响。"""
+    htok = wt.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(htok)):
+        return None
+    try:
+        sz = wt.DWORD(0)
+        advapi32.GetTokenInformation(htok, 1, None, 0, ctypes.byref(sz))
+        if not sz.value:
+            return None
+        buf = ctypes.create_string_buffer(sz.value)
+        if not advapi32.GetTokenInformation(htok, 1, buf, sz.value, ctypes.byref(sz)):
+            return None
+        tu = ctypes.cast(buf, ctypes.POINTER(_TOKEN_USER)).contents
+        sp = wt.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(tu.User.Sid, ctypes.byref(sp)):
+            return None
+        try:
+            return sp.value
+        finally:
+            kernel32.LocalFree(sp)
+    except Exception:
+        return None
+    finally:
+        close_handle(htok)
+
+
+def codepage_to_encoding(cp: int) -> str:
+    if cp == 65001:
+        return "utf-8"
+    if cp == 936:
+        return "gb18030"
+    if cp > 0:
+        return f"cp{cp}"
+    return "utf-8"
+
+
+def oem_encoding() -> str:
+    try:
+        cp = int(kernel32.GetOEMCP() or kernel32.GetACP() or 0)
+        if cp:
+            return codepage_to_encoding(cp)
+    except Exception:
+        pass
+    return "gb18030"
+
+
+def ansi_encoding() -> str:
+    try:
+        cp = int(kernel32.GetACP() or 0)
+        if cp:
+            return codepage_to_encoding(cp)
+    except Exception:
+        pass
+    return "gb18030"
+
+
+def console_output_encoding() -> str:
+    try:
+        cp = int(kernel32.GetConsoleOutputCP() or kernel32.GetOEMCP() or kernel32.GetACP() or 0)
+        if cp:
+            return codepage_to_encoding(cp)
+    except Exception:
+        pass
+    return "utf-8"
+
+
 def attach_console():
     """把 --noconsole 的 exe 挂到父进程控制台，让 --status 等命令有输出。
 
@@ -422,8 +525,9 @@ def attach_console():
             return True
         if not kernel32.AttachConsole(0xFFFFFFFF):  # ATTACH_PARENT_PROCESS
             return False
-        sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
-        sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        enc = console_output_encoding()
+        sys.stdout = open("CONOUT$", "w", encoding=enc, errors="replace", buffering=1)
+        sys.stderr = open("CONOUT$", "w", encoding=enc, errors="replace", buffering=1)
         return True
     except Exception:
         _ensure_streams()

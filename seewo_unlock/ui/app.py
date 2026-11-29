@@ -76,14 +76,21 @@ class SeewoGlassApp:
         self.toast = None
         self._toast_after = None
         self._redraw_after = None
+        self._drain_after = None
+        self._periodic_after = None
         self._drag_origin = None
         self._needs_redraw = False
         self._closed = False
         self._hwnd = 0
+        self._task_busy = False
+        self._drain_ticks = 0
+        self._ui_mutex = daemon.acquire_ui_mutex()
 
         self.last_snap = detect.Snapshot()
         self.task_boot = False
         self.task_logon = False
+        self.run_hklm = False
+        self.run_hkcu = False
         self.external_guard = False
         self.last_action_time = "暂无"
         self.last_action_summary = "待命"
@@ -93,6 +100,7 @@ class SeewoGlassApp:
         self._watch_stop = threading.Event()
         self._watch_thread = None
         self._guard_active = False
+        self._user_paused_guard = False
         self._tray = None
         self._with_tray = bool(with_tray)
 
@@ -117,8 +125,8 @@ class SeewoGlassApp:
         if not start_hidden:
             self.show_window()
 
-        self.root.after(45, self._drain_events)
-        self.root.after(15000, self._periodic_status_refresh)
+        self._drain_after = self.root.after(45, self._drain_events)
+        self._periodic_after = self.root.after(15000, self._periodic_status_refresh)
 
     def _apply_icon(self):
         try:
@@ -165,6 +173,7 @@ class SeewoGlassApp:
         cb["act:ipc"] = lambda: self._run_chain_async(dry_run=False, force=True, ipc=True)
         cb["act:scan"] = self._trigger_deep_scan
         cb["act:toggle_guard"] = self._toggle_guard
+        cb["act:toggle_autostart"] = self._toggle_autostart
         cb["act:install"] = self._install_autostart
         cb["act:uninstall"] = self._uninstall_autostart
         cb["act:opendir"] = self._open_data_dir
@@ -238,9 +247,15 @@ class SeewoGlassApp:
 
     def _on_drag(self, ev):
         if self._drag_origin is not None:
-            nx = ev.x_root - self._drag_origin[0]
-            ny = ev.y_root - self._drag_origin[1]
-            self.root.geometry(f"+{nx}+{ny}")
+            nx = int(ev.x_root - self._drag_origin[0])
+            ny = int(ev.y_root - self._drag_origin[1])
+            if self._hwnd:
+                win32.set_window_pos(
+                    self._hwnd, nx, ny, 0, 0,
+                    win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_NOACTIVATE,
+                )
+            else:
+                self.root.geometry(f"{nx:+d}{ny:+d}")
 
     def _on_release(self, _ev):
         self._drag_origin = None
@@ -267,6 +282,7 @@ class SeewoGlassApp:
     def show_window(self):
         self.root.deiconify()
         self.root.update_idletasks()
+        self._hwnd = win32.get_hwnd_from_tk(self.root)
         self._apply_window_style()
         if self._hwnd:
             win32.restore_window(self._hwnd)
@@ -293,17 +309,22 @@ class SeewoGlassApp:
         self._guard_active = False
         self._watch_stop.set()
         log.remove_listener(self._log_listener)
-        if self._redraw_after is not None:
-            try:
-                self.root.after_cancel(self._redraw_after)
-            except Exception:
-                pass
-            self._redraw_after = None
+        for attr in ("_redraw_after", "_toast_after", "_drain_after", "_periodic_after"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.root.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         if self._tray is not None:
             try:
                 self._tray.stop()
             except Exception:
                 pass
+        if self._ui_mutex:
+            win32.close_handle(self._ui_mutex)
+            self._ui_mutex = None
         try:
             self.root.quit()
             self.root.destroy()
@@ -371,6 +392,18 @@ class SeewoGlassApp:
             self.cfg[k] = self.draft_cfg.get(k, config.DEFAULTS[k])
         config.save(self.cfg)
         self.cfg_dirty = False
+        # 托盘开关即时热生效
+        want_tray = self.cfg.as_bool("TrayOnStart")
+        if want_tray and (self._tray is None or not self._tray.running):
+            self._with_tray = True
+            self._start_tray()
+        elif not want_tray and self._tray is not None:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+            self._tray = None
+            self._with_tray = False
         self._apply_window_style()
         self.redraw()
         self.show_toast("配置已保存")
@@ -395,7 +428,10 @@ class SeewoGlassApp:
 
     def _copy_logs(self):
         entries = self._filtered_logs()
-        text = "\n".join(f"{ts} [{lvl}] {msg}" for ts, lvl, msg in entries) or "暂无日志"
+        if not entries:
+            self.show_toast("当前没有可复制的日志")
+            return
+        text = "\n".join(f"{ts} [{lvl}] {msg}" for ts, lvl, msg in entries)
         try:
             self.root.clipboard_clear()
             self.root.clipboard_append(text)
@@ -451,16 +487,19 @@ class SeewoGlassApp:
 
     def _toggle_guard(self):
         if self._guard_active and self._watch_thread is not None and self._watch_thread.is_alive():
+            self._user_paused_guard = True
             self._guard_active = False
             self._watch_stop.set()
             self.redraw()
             self.show_toast("已暂停后台守护")
         elif self.external_guard:
+            self._user_paused_guard = True
             self._stop_watch()
             self.redraw()
             self.show_toast("已向外部守护发送停止信号")
             self.root.after(1200, lambda: self._trigger_deep_scan(include_tasks=False))
         else:
+            self._user_paused_guard = False
             self._start_watch()
             self.redraw()
             self.show_toast("后台守护已启动")
@@ -486,21 +525,25 @@ class SeewoGlassApp:
             try:
                 snap = detect.scan(deep=True)
                 if include_tasks:
-                    logon, boot = persist.task_status()
+                    st = persist.autostart_status()
+                    logon, boot = st["logon"], st["boot"]
+                    rhklm, rhkcu = st["run_hklm"], st["run_hkcu"]
                 else:
                     logon, boot = self.task_logon, self.task_boot
+                    rhklm, rhkcu = self.run_hklm, self.run_hkcu
                 ext = daemon.is_external_watch_running()
-                self.events.put(("deep_snap", (snap, logon, boot, ext)))
+                self.events.put(("deep_snap", (snap, logon, boot, rhklm, rhkcu, ext)))
             except Exception as e:  # noqa: BLE001
                 log.get().warning("深度扫描异常: %s", e)
 
         threading.Thread(target=_job, daemon=True, name="ui-scan").start()
 
     def _periodic_status_refresh(self):
+        self._periodic_after = None
         if self._closed:
             return
         self._trigger_deep_scan(include_tasks=False)
-        self.root.after(15000, self._periodic_status_refresh)
+        self._periodic_after = self.root.after(15000, self._periodic_status_refresh)
 
     def _run_chain_async(self, dry_run: bool = False, force: bool = True, ipc: bool = False):
         if self.busy:
@@ -530,38 +573,62 @@ class SeewoGlassApp:
 
         threading.Thread(target=_job, daemon=True, name="ui-chain").start()
 
-    def _install_autostart(self):
-        if not win32.is_admin():
-            self.show_toast("需要管理员权限，请点击顶部「提权运行」")
+    def _autostart_any(self) -> bool:
+        return bool(self.task_boot or self.task_logon or self.run_hklm or self.run_hkcu)
+
+    def _toggle_autostart(self):
+        if self._task_busy:
+            self.show_toast("正在更新开机自启设置，请稍候")
             return
+        if self._autostart_any():
+            self._uninstall_autostart()
+        else:
+            self._install_autostart()
+
+    def _install_autostart(self):
+        if self._task_busy:
+            self.show_toast("正在更新开机自启设置，请稍候")
+            return
+        self._task_busy = True
 
         def _job():
             try:
                 exe = persist.copy_self()
-                ok = persist.install(exe)
+                ok, msg = persist.install_detailed(exe, self.cfg)
                 config.save(self.cfg)
-                logon, boot = persist.task_status()
-                self.events.put(("task_updated", (ok, "安装自启", logon, boot)))
+                st = persist.autostart_status()
+                self.events.put(("task_updated", (ok, msg, st["logon"], st["boot"], st["run_hklm"], st["run_hkcu"])))
             except Exception as e:  # noqa: BLE001
                 log.get().warning("安装自启异常: %s", e)
-                self.events.put(("task_updated", (False, "安装自启", self.task_logon, self.task_boot)))
+                self.events.put((
+                    "task_updated",
+                    (False, f"安装自启失败: {e}", self.task_logon, self.task_boot, self.run_hklm, self.run_hkcu),
+                ))
 
         threading.Thread(target=_job, daemon=True).start()
 
     def _uninstall_autostart(self):
-        if not win32.is_admin():
-            self.show_toast("需要管理员权限，请点击顶部「提权运行」")
+        if self._task_busy:
+            self.show_toast("正在更新开机自启设置，请稍候")
             return
+        if not win32.is_admin() and (self.task_boot or self.task_logon or self.run_hklm):
+            self.show_toast("移除系统级自启需要管理员权限，请先点击顶部「提权运行」")
+            return
+        self._task_busy = True
 
         def _job():
             try:
                 ok = persist.uninstall()
                 persist.remove_legacy_autorun()
-                logon, boot = persist.task_status()
-                self.events.put(("task_updated", (ok, "移除自启", logon, boot)))
+                st = persist.autostart_status()
+                msg = "已关闭开机自启" if ok else "移除自启失败"
+                self.events.put(("task_updated", (ok, msg, st["logon"], st["boot"], st["run_hklm"], st["run_hkcu"])))
             except Exception as e:  # noqa: BLE001
                 log.get().warning("移除自启异常: %s", e)
-                self.events.put(("task_updated", (False, "移除自启", self.task_logon, self.task_boot)))
+                self.events.put((
+                    "task_updated",
+                    (False, f"移除自启失败: {e}", self.task_logon, self.task_boot, self.run_hklm, self.run_hkcu),
+                ))
 
         threading.Thread(target=_job, daemon=True).start()
 
@@ -611,6 +678,7 @@ class SeewoGlassApp:
         )
 
     def _drain_events(self):
+        self._drain_after = None
         if self._closed:
             return
         dirty = False
@@ -629,14 +697,22 @@ class SeewoGlassApp:
                     self._sync_tray_status()
                     dirty = True
             elif kind == "deep_snap":
-                snap, logon, boot, ext = payload
-                prev = (self._snap_sig(self.last_snap), self.task_logon, self.task_boot, self.external_guard)
-                curr = (self._snap_sig(snap), logon, boot, ext)
+                snap, logon, boot, rhklm, rhkcu, ext = payload
+                was_ext = self.external_guard
+                prev = (
+                    self._snap_sig(self.last_snap), self.task_logon, self.task_boot,
+                    self.run_hklm, self.run_hkcu, self.external_guard,
+                )
+                curr = (self._snap_sig(snap), logon, boot, rhklm, rhkcu, ext)
                 if curr != prev:
                     self.last_snap = snap
                     self.task_logon = logon
                     self.task_boot = boot
+                    self.run_hklm = rhklm
+                    self.run_hkcu = rhkcu
                     self.external_guard = ext
+                    if was_ext and not ext and not self._guard_active and not self._user_paused_guard:
+                        self._start_watch()
                     self._sync_tray_status()
                     dirty = True
             elif kind == "step":
@@ -683,10 +759,13 @@ class SeewoGlassApp:
                     self.external_guard = False
                 dirty = True
             elif kind == "task_updated":
-                ok, label, logon, boot = payload
+                _ok, msg, logon, boot, rhklm, rhkcu = payload
+                self._task_busy = False
                 self.task_logon = logon
                 self.task_boot = boot
-                self.show_toast(f"{label}{'成功' if ok else '失败'}")
+                self.run_hklm = rhklm
+                self.run_hkcu = rhkcu
+                self.show_toast(msg)
                 dirty = True
             elif kind == "show":
                 self.show_window()
@@ -699,11 +778,22 @@ class SeewoGlassApp:
                 if self.tab == "logs":
                     dirty = True
 
+        self._drain_ticks += 1
+        if self._drain_ticks % 8 == 0:
+            sf = paths.show_flag()
+            if os.path.exists(sf):
+                try:
+                    os.remove(sf)
+                except Exception:
+                    pass
+                self.show_window()
+
         if dirty or self._needs_redraw:
             self._needs_redraw = False
             self.redraw()
 
-        self.root.after(45, self._drain_events)
+        if not self._closed:
+            self._drain_after = self.root.after(45, self._drain_events)
 
     def _sync_tray_status(self):
         if self._tray is None:
@@ -774,11 +864,17 @@ class SeewoGlassApp:
             "busy": self.busy,
             "is_admin": snap.is_admin,
             "mode": self.cfg.as_mode(),
-            "poll_seconds": self.cfg.as_int("PollSeconds"),
+            "poll_seconds": (
+                self.cfg.as_int("PollWhenPreemptive")
+                if self.cfg.as_mode() == "Preemptive"
+                else self.cfg.as_int("PollSeconds")
+            ),
             "last_action_time": self.last_action_time,
             "last_action_summary": self.last_action_summary,
             "task_boot": self.task_boot,
             "task_logon": self.task_logon,
+            "run_hklm": self.run_hklm,
+            "run_hkcu": self.run_hkcu,
             "lock_count": len(snap.lock_windows),
             "lock_detail": lock_detail,
             "proc_count": len(snap.seewo_procs),

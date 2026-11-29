@@ -20,7 +20,10 @@ class ServicesModule(Module):
             ctx.note("配置关闭，跳过")
             return True
 
-        targets = [(svc, False) for svc in ctx.snap.services]
+        targets = [
+            (svc, False) for svc in ctx.snap.services
+            if not any(k in svc.lower() for k in RISKY_DRIVERS)
+        ]
         if ctx.cfg.as_bool("DisableKernelDrivers"):
             for d in ctx.snap.drivers:
                 if not any(k in d.lower() for k in RISKY_DRIVERS):
@@ -40,9 +43,15 @@ class ServicesModule(Module):
                 ctx.note(f"清恢复策略 {svc} -> {r}")
             cfg = shell_disable(svc)
             stop = shell_stop(svc)
-            stopped = stop.ok or stop.code == 1062
-            ctx.note(f"{svc} disable={'ok' if cfg.ok else 'fail'} "
-                     f"stop={'already-stopped' if stop.code == 1062 else ('ok' if stop.ok else 'fail')}")
+            # 1062=未启动，1060=不存在，1052=服务声明 NOT_STOPPABLE（如 SeewoCoreService，交由下一步强杀进程）
+            stopped = stop.ok or stop.code in (1052, 1060, 1062)
+            if stop.code in (1060, 1062):
+                stop_tag = "already-stopped"
+            elif stop.code == 1052:
+                stop_tag = "not-stoppable(待进程步终止)"
+            else:
+                stop_tag = "ok" if stop.ok else f"fail({stop.code})"
+            ctx.note(f"{svc} disable={'ok' if cfg.ok else f'fail({cfg.code})'} stop={stop_tag}")
             if not cfg.ok or not stopped:
                 all_ok = False
         return all_ok

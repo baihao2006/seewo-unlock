@@ -32,8 +32,12 @@ class FilterGuardModule(Module):
             res = shell.fltmc("unload", name)
             if not res.ok:
                 res = shell.sc("stop", name)
-            still = name.lower() in {f.lower() for f in detect.list_filters()}
-            ctx.note(f"unload {name} -> {'ok' if res.ok else 'fail'}, 仍在列表={still} ({res})")
+            q_ok, after = detect.list_filters_checked()
+            still = (name.lower() in {f.lower() for f in after}) if q_ok else (not res.ok)
+            ctx.note(
+                f"unload {name} -> {'ok' if res.ok else 'fail'}, "
+                f"仍在列表={'未知' if not q_ok else still} ({res})"
+            )
             if still:
                 all_ok = False
         return all_ok

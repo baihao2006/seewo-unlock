@@ -31,7 +31,7 @@ class ReportModule(Module):
         content = "\n".join(lines) + "\n"
         for target_path in (paths.report_file(), paths.status_file()):
             try:
-                with open(target_path, "w", encoding="utf-8") as f:
+                with open(target_path, "w", encoding="utf-8-sig") as f:
                     f.write(content)
             except Exception:
                 pass

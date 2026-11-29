@@ -2,6 +2,7 @@
 """系统托盘图标（可选功能，依赖 pystray + Pillow；异步执行回调防卡顿）。"""
 import os
 import threading
+import time
 
 from . import daemon, detect, log, paths, persist, win32
 
@@ -35,7 +36,8 @@ def _image(status=None):
 
 def status_text() -> str:
     snap = detect.scan(deep=True)
-    logon, boot = persist.task_status()
+    auto = persist.autostart_status()
+    logon, boot = auto["logon"], auto["boot"]
     lines = [
         f"管理员: {'是' if snap.is_admin else '否'}",
         f"锁屏窗: {len(snap.lock_windows)}",
@@ -46,6 +48,7 @@ def status_text() -> str:
     lines.append("服务: " + (", ".join(snap.services) or "无"))
     lines.append("驱动: " + (", ".join(snap.drivers) or "无"))
     lines.append(f"计划任务: ONSTART={'已装' if boot else '未装'} / ONLOGON={'已装' if logon else '未装'}")
+    lines.append(f"系统启动项(Run): HKLM={'已启用' if auto['run_hklm'] else '未设置'} / HKCU={'已启用' if auto['run_hkcu'] else '未设置'}")
     lines.append("日志: " + paths.log_file())
     return "\n".join(lines)
 
@@ -88,11 +91,8 @@ class TrayController:
         def do_install(_icon, _item):
             def _job():
                 exe = persist.copy_self()
-                ok = persist.install(exe)
-                win32.message_box(
-                    "开机自启: " + ("安装成功" if ok else "安装失败，请用管理员重试"),
-                    "SeewoUnlock",
-                )
+                ok, msg = persist.install_detailed(exe, self.cfg)
+                win32.message_box(msg, "SeewoUnlock")
             _bg(_job)
 
         def do_uninstall(_icon, _item):
@@ -128,8 +128,28 @@ class TrayController:
         self.icon = pystray.Icon("SeewoUnlock", _image("safe"), "SeewoUnlock · 希沃解锁", menu)
         self._status = "safe"
         self.running = True
-        self.icon.run_detached()
-        log.get().info("托盘控制器已启动 (detached)")
+
+        def _launch_when_shell_ready():
+            # 开机登录瞬间资源管理器任务栏可能尚未初始化，等待 Shell_TrayWnd 就绪再挂载托盘
+            deadline = time.monotonic() + 20.0
+            while self.running and time.monotonic() < deadline:
+                if win32.find_window("Shell_TrayWnd"):
+                    break
+                time.sleep(0.5)
+            if not self.running or self.icon is None:
+                return
+            try:
+                self.icon.run_detached()
+                log.get().info("托盘控制器已启动 (detached)")
+            except Exception as e:  # noqa: BLE001
+                log.get().warning("托盘挂载失败: %s", e)
+                self.running = False
+
+        if win32.find_window("Shell_TrayWnd"):
+            self.icon.run_detached()
+            log.get().info("托盘控制器已启动 (detached)")
+        else:
+            threading.Thread(target=_launch_when_shell_ready, daemon=True, name="tray-wait").start()
 
     def set_status(self, status: str):
         if not self.running or self.icon is None or status == self._status:
@@ -170,8 +190,8 @@ def run(cfg):
     def do_install(_icon, _item):
         def _job():
             exe = persist.copy_self()
-            ok = persist.install(exe)
-            win32.message_box("开机自启: " + ("安装成功" if ok else "安装失败，请用管理员重试"), "SeewoUnlock")
+            _ok, msg = persist.install_detailed(exe, cfg)
+            win32.message_box(msg, "SeewoUnlock")
         _bg(_job)
 
     def do_uninstall(_icon, _item):

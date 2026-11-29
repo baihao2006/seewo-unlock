@@ -13,16 +13,18 @@ def build_sample_state(theme: str = "dark") -> dict:
             "theme": "dark",
             "mood": "calm",
             "tab": "overview",
-            "version": "2.1.0",
+            "version": "2.2.0",
             "guard_state": "embedded",
             "busy": False,
             "is_admin": True,
-            "mode": "OnDemand",
+            "mode": "Preemptive",
             "poll_seconds": 3,
             "last_action_time": "08:14",
             "last_action_summary": "已解除",
             "task_boot": True,
             "task_logon": True,
+            "run_hklm": True,
+            "run_hkcu": False,
             "lock_count": 0,
             "lock_detail": "无阻挡窗口",
             "proc_count": 0,
@@ -32,6 +34,7 @@ def build_sample_state(theme: str = "dark") -> dict:
             "service_count": 2,
             "driver_count": 1,
             "svc_detail": "已排除 EasiNote 教学组件",
+            "data_dir": r"C:\ProgramData\SeewoGuardian",
             "step_states": {
                 "Filter": "ok",
                 "Service": "ok",
@@ -55,35 +58,38 @@ def build_sample_state(theme: str = "dark") -> dict:
         }
     return {
         "theme": "light",
-        "mood": "alert",
+        "mood": "calm",
         "tab": "overview",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "guard_state": "embedded",
         "busy": False,
         "is_admin": True,
-        "mode": "OnDemand",
+        "mode": "Preemptive",
         "poll_seconds": 3,
-        "last_action_time": "14:02",
-        "last_action_summary": "待处置",
+        "last_action_time": "08:14",
+        "last_action_summary": "已解除",
         "task_boot": True,
         "task_logon": True,
-        "lock_count": 1,
-        "lock_detail": "SeewoServiceAssistant (1920x1080)",
-        "proc_count": 3,
-        "proc_detail": "SeewoCore, Assistant, Ability",
-        "filter_count": 1,
-        "filter_detail": "SeewoKeLiteLady 已加载",
+        "run_hklm": True,
+        "run_hkcu": False,
+        "lock_count": 0,
+        "lock_detail": "无阻挡窗口",
+        "proc_count": 0,
+        "proc_detail": "无运行进程",
+        "filter_count": 0,
+        "filter_detail": "SeewoKeLiteLady 未加载",
         "service_count": 2,
-        "driver_count": 2,
-        "svc_detail": "服务 2 · 驱动 2",
+        "driver_count": 1,
+        "svc_detail": "已排除 EasiNote 教学组件",
+        "data_dir": r"C:\ProgramData\SeewoGuardian",
         "step_states": {
-            "Filter": "idle",
-            "Service": "idle",
-            "Process": "idle",
-            "Window": "idle",
+            "Filter": "ok",
+            "Service": "ok",
+            "Process": "ok",
+            "Window": "ok",
             "Freeze": "disabled",
             "Ipc": "disabled",
-            "Report": "idle",
+            "Report": "ok",
         },
         "cfg": {
             "UnloadFilters": 1,
@@ -104,15 +110,15 @@ def render_preview(out_dir: str | None = None, scale: float = 1.25):
     out_dir = out_dir or os.path.join(root, "assets")
     os.makedirs(out_dir, exist_ok=True)
     engine = GlassEngine()
-    paths = []
+    out_paths = []
     for theme in ("dark", "light"):
         surface = PillowSurface(LOGICAL_W, LOGICAL_H, scale=scale)
         render_ui(surface, engine, build_sample_state(theme))
         out_path = os.path.join(out_dir, f"preview-{theme}.png")
         surface.image.convert("RGB").save(out_path, optimize=True)
-        paths.append(out_path)
+        out_paths.append(out_path)
         print("preview ->", out_path)
-    return paths
+    return out_paths
 
 
 if __name__ == "__main__":

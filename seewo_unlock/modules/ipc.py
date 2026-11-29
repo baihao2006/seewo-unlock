@@ -26,6 +26,10 @@ STOP_LOCK_JS = (
 )
 
 
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_MAX_WS_PAYLOAD = 2 * 1024 * 1024
+
+
 class MiniWS:
     """够用的 WebSocket 客户端（处理剩余缓冲、Ping/Pong、Close 与分帧）。"""
 
@@ -82,6 +86,7 @@ class MiniWS:
 
     def recv(self):
         chunks = bytearray()
+        ctrl_seen = 0
         while True:
             h = self._read_exact(2)
             fin = bool(h[0] & 0x80)
@@ -92,14 +97,22 @@ class MiniWS:
                 ln = struct.unpack(">H", self._read_exact(2))[0]
             elif ln == 127:
                 ln = struct.unpack(">Q", self._read_exact(8))[0]
+            if ln > _MAX_WS_PAYLOAD or len(chunks) + ln > _MAX_WS_PAYLOAD:
+                raise RuntimeError(f"WebSocket 帧过大 ({ln} bytes)")
             mask = self._read_exact(4) if masked else b""
             payload = self._read_exact(ln)
             if masked:
                 payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
             if opcode == 0x9:  # Ping -> Pong
+                ctrl_seen += 1
+                if ctrl_seen > 32:
+                    raise RuntimeError("控制帧过多")
                 self._send_frame(0xA, payload)
                 continue
             if opcode == 0xA:  # Pong -> ignore
+                ctrl_seen += 1
+                if ctrl_seen > 32:
+                    raise RuntimeError("控制帧过多")
                 continue
             if opcode == 0x8:  # Close
                 raise RuntimeError("服务端关闭 WebSocket 连接")
@@ -118,7 +131,7 @@ def discover_ports(candidates=(9222, 9223, 9229, 8315)):
     alive = []
     for p in candidates:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{p}/json/version", timeout=0.6) as r:
+            with _LOCAL_OPENER.open(f"http://127.0.0.1:{p}/json/version", timeout=0.6) as r:
                 if r.status == 200:
                     alive.append(p)
         except Exception:
@@ -127,7 +140,7 @@ def discover_ports(candidates=(9222, 9223, 9229, 8315)):
 
 
 def unlock_via_cdp(port):
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=3) as r:
+    with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/json", timeout=3) as r:
         targets = json.load(r)
     pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
     if not pages:

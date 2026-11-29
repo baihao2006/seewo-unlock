@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Liquid Glass 表面渲染引擎（中性矿物灰蓝与瓷白配色，零紫调、无塑料反光块）。"""
+"""Liquid Glass 表面渲染引擎（曜石深色 / 冷瓷浅色，克制通透、零紫调、无塑料反光块）。"""
 from collections import OrderedDict
 import random
 
@@ -9,94 +9,88 @@ THEMES = {
     "dark": {
         "name": "dark",
         "label": "深色",
-        "win_bg": "#0B0F16",
-        "base_top": (11, 15, 22),
-        "base_bot": (16, 22, 32),
+        "win_bg": "#080C13",
+        "base_top": (8, 12, 19),
+        "base_bot": (13, 19, 29),
         "orbs_calm": [
-            ((0.18, 0.22, 0.36), (28, 92, 168, 76)),
-            ((0.78, 0.22, 0.34), (48, 158, 204, 52)),
-            ((0.50, 0.78, 0.42), (32, 118, 178, 48)),
-            ((0.86, 0.80, 0.28), (94, 132, 172, 36)),
+            ((0.14, 0.16, 0.42), (24, 96, 184, 88)),
+            ((0.84, 0.78, 0.40), (34, 132, 168, 56)),
+            ((0.52, 0.08, 0.30), (120, 152, 196, 28)),
         ],
         "orbs_alert": [
-            ((0.20, 0.24, 0.34), (218, 68, 76, 76)),
-            ((0.76, 0.22, 0.34), (214, 132, 42, 48)),
-            ((0.50, 0.78, 0.40), (36, 108, 168, 52)),
-            ((0.86, 0.80, 0.28), (94, 132, 172, 34)),
+            ((0.16, 0.18, 0.40), (196, 56, 68, 84)),
+            ((0.82, 0.76, 0.38), (34, 108, 162, 48)),
+            ((0.52, 0.10, 0.28), (196, 118, 54, 34)),
         ],
         "orbs_working": [
-            ((0.18, 0.22, 0.34), (10, 132, 255, 86)),
-            ((0.78, 0.24, 0.34), (48, 209, 88, 58)),
-            ((0.50, 0.78, 0.40), (56, 189, 248, 52)),
-            ((0.86, 0.80, 0.28), (94, 132, 172, 36)),
+            ((0.15, 0.16, 0.40), (18, 126, 242, 92)),
+            ((0.82, 0.76, 0.38), (38, 174, 146, 54)),
+            ((0.50, 0.12, 0.28), (92, 168, 240, 32)),
         ],
-        "card_fill": (26, 33, 45, 132),
-        "card_fill_elevated": (33, 42, 57, 148),
-        "card_fill_well": (14, 19, 28, 150),
-        "rim_top": (255, 255, 255, 68),
-        "rim_bot": (148, 176, 212, 22),
-        "wash_alpha": 12,
-        "shadow_color": (3, 6, 12, 120),
-        "dwm_border": (52, 66, 88),
-        "text_primary": "#F5F7FA",
-        "text_secondary": "#9EA9BA",
-        "text_muted": "#66748A",
-        "accent": "#0A84FF",
-        "accent_soft": "#5AC8FA",
-        "emerald": "#30D158",
-        "amber": "#FF9F0A",
-        "coral": "#FF453A",
-        "slate": "#94A3B8",
-        "terminal_bg": (12, 17, 26, 175),
-        "scrollbar_track": "#1A2230",
-        "scrollbar_thumb": "#4E5D75",
-        "divider": "#263143",
+        "card_fill": (18, 24, 35, 126),
+        "card_fill_elevated": (22, 30, 44, 142),
+        "card_fill_well": (10, 14, 22, 158),
+        "rim_top": (255, 255, 255, 76),
+        "rim_bot": (148, 178, 214, 18),
+        "wash_alpha": 16,
+        "shadow_color": (2, 5, 10, 134),
+        "dwm_border": (44, 56, 76),
+        "text_primary": "#F4F6FA",
+        "text_secondary": "#94A1B5",
+        "text_muted": "#5E6B80",
+        "accent": "#2589FF",
+        "accent_soft": "#64B5F6",
+        "emerald": "#34D399",
+        "amber": "#F59E0B",
+        "coral": "#F87171",
+        "slate": "#8A99B0",
+        "terminal_bg": (10, 15, 23, 172),
+        "scrollbar_track": "#161E2C",
+        "scrollbar_thumb": "#465670",
+        "divider": "#232E40",
     },
     "light": {
         "name": "light",
         "label": "浅色",
-        "win_bg": "#EEF2F7",
-        "base_top": (242, 245, 249),
-        "base_bot": (229, 236, 244),
+        "win_bg": "#EEF2F8",
+        "base_top": (245, 248, 252),
+        "base_bot": (231, 238, 247),
         "orbs_calm": [
-            ((0.18, 0.22, 0.34), (120, 196, 242, 78)),
-            ((0.78, 0.22, 0.36), (170, 214, 236, 66)),
-            ((0.50, 0.78, 0.42), (144, 218, 204, 54)),
-            ((0.86, 0.80, 0.28), (186, 214, 236, 54)),
+            ((0.14, 0.16, 0.42), (128, 194, 246, 88)),
+            ((0.84, 0.78, 0.40), (146, 212, 208, 66)),
+            ((0.52, 0.08, 0.30), (192, 216, 242, 52)),
         ],
         "orbs_alert": [
-            ((0.20, 0.24, 0.34), (242, 114, 124, 72)),
-            ((0.76, 0.22, 0.34), (244, 182, 108, 56)),
-            ((0.50, 0.78, 0.40), (144, 204, 236, 56)),
-            ((0.86, 0.80, 0.28), (186, 214, 236, 48)),
+            ((0.16, 0.18, 0.40), (240, 120, 132, 74)),
+            ((0.82, 0.76, 0.38), (138, 198, 240, 62)),
+            ((0.52, 0.10, 0.28), (242, 182, 118, 42)),
         ],
         "orbs_working": [
-            ((0.18, 0.22, 0.34), (88, 178, 248, 86)),
-            ((0.78, 0.24, 0.34), (110, 218, 174, 68)),
-            ((0.50, 0.78, 0.40), (144, 210, 240, 56)),
-            ((0.86, 0.80, 0.28), (186, 214, 236, 48)),
+            ((0.15, 0.16, 0.40), (96, 178, 248, 88)),
+            ((0.82, 0.76, 0.38), (118, 214, 178, 64)),
+            ((0.50, 0.12, 0.28), (168, 212, 246, 48)),
         ],
         "card_fill": (255, 255, 255, 168),
-        "card_fill_elevated": (255, 255, 255, 196),
-        "card_fill_well": (226, 233, 242, 140),
-        "rim_top": (255, 255, 255, 230),
-        "rim_bot": (152, 174, 200, 74),
-        "wash_alpha": 24,
-        "shadow_color": (24, 42, 72, 34),
-        "dwm_border": (190, 206, 224),
+        "card_fill_elevated": (255, 255, 255, 198),
+        "card_fill_well": (220, 229, 240, 152),
+        "rim_top": (255, 255, 255, 245),
+        "rim_bot": (134, 156, 184, 96),
+        "wash_alpha": 22,
+        "shadow_color": (20, 38, 66, 28),
+        "dwm_border": (188, 203, 222),
         "text_primary": "#0F172A",
-        "text_secondary": "#475569",
-        "text_muted": "#748398",
-        "accent": "#007AFF",
+        "text_secondary": "#4E5D73",
+        "text_muted": "#7C8BA1",
+        "accent": "#0071E3",
         "accent_soft": "#0284C7",
-        "emerald": "#1F9D55",
-        "amber": "#C67D00",
-        "coral": "#D9304F",
+        "emerald": "#169C5E",
+        "amber": "#C47800",
+        "coral": "#DC3545",
         "slate": "#64748B",
-        "terminal_bg": (248, 250, 253, 206),
+        "terminal_bg": (249, 251, 254, 210),
         "scrollbar_track": "#DCE4EE",
         "scrollbar_thumb": "#94A5BA",
-        "divider": "#CFD9E5",
+        "divider": "#D9E2EE",
     },
 }
 
@@ -111,7 +105,7 @@ def _aa_rounded_mask(w: int, h: int, radius: int) -> Image.Image:
 
 
 def _directional_rim(w: int, h: int, radius: int, top_rgba, bot_rgba, width: int = 1) -> Image.Image:
-    """135° 方向性玻璃边缘光：左上清晰白边，向右下柔和过渡并在底缘略微回亮。"""
+    """克制的 1px 方向性玻璃折射边缘光。"""
     s = 2
     mw, mh = w * s, h * s
     r = max(2, min(radius * s, min(mw, mh) // 2))
@@ -126,9 +120,8 @@ def _directional_rim(w: int, h: int, radius: int, top_rgba, bot_rgba, width: int
     br, bg, bb, ba = bot_rgba
     for y in range(mh):
         t = y / max(1, mh - 1)
-        k = pow(t, 0.68)
-        # 接近底部边缘最后 10% 轻微回升一点折射边缘光
-        rim_boost = 1.18 if t > 0.9 else 1.0
+        k = pow(t, 0.65)
+        rim_boost = 1.14 if t > 0.9 else 1.0
         cr = int(tr + (br - tr) * k)
         cg = int(tg + (bg - tg) * k)
         cb = int(tb + (bb - tb) * k)
@@ -143,7 +136,7 @@ def _directional_rim(w: int, h: int, radius: int, top_rgba, bot_rgba, width: int
 class GlassEngine:
     """带缓存的 Liquid Glass 表面渲染引擎。"""
 
-    def __init__(self, max_cache: int = 360):
+    def __init__(self, max_cache: int = 420):
         self._max_cache = max_cache
         self._cache: OrderedDict = OrderedDict()
         self._noise_tile: Image.Image | None = None
@@ -153,9 +146,9 @@ class GlassEngine:
             return self._noise_tile
         size = 128
         rng = random.Random(20260211)
-        data = bytes(rng.randint(118, 138) for _ in range(size * size))
+        data = bytes(rng.randint(120, 136) for _ in range(size * size))
         noise = Image.frombytes("L", (size, size), data)
-        self._noise_tile = Image.merge("RGBA", (noise, noise, noise, Image.new("L", (size, size), 10)))
+        self._noise_tile = Image.merge("RGBA", (noise, noise, noise, Image.new("L", (size, size), 8)))
         return self._noise_tile
 
     def _put_cache(self, key, value):
@@ -193,13 +186,13 @@ class GlassEngine:
             cx, cy = int(width * fx), int(height * fy)
             rad = int(min(width, height) * fr)
             od.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=color)
-        orb_layer = orb_layer.filter(ImageFilter.GaussianBlur(max(56, int(min(width, height) * 0.16))))
+        orb_layer = orb_layer.filter(ImageFilter.GaussianBlur(max(64, int(min(width, height) * 0.18))))
         img = Image.alpha_composite(img, orb_layer)
 
         self._put_cache(key, img)
         return img
 
-    def _blur_crop(self, backdrop: Image.Image, box, blur_radius: int, vibrancy: float = 1.18) -> Image.Image:
+    def _blur_crop(self, backdrop: Image.Image, box, blur_radius: int, vibrancy: float = 1.22) -> Image.Image:
         x1, y1, x2, y2 = box
         w, h = max(1, x2 - x1), max(1, y2 - y1)
         pad = blur_radius * 2
@@ -233,11 +226,11 @@ class GlassEngine:
         self,
         backdrop: Image.Image,
         box,
-        radius: int = 18,
+        radius: int = 20,
         theme: str = "dark",
         mood: str = "calm",
         surface: str = "card",
-        blur: int = 20,
+        blur: int = 22,
         tint_override=None,
         shadow: bool = True,
         pad_out: int = 12,
@@ -251,7 +244,7 @@ class GlassEngine:
             return self._cache[key]
 
         th = THEMES.get(theme, THEMES["dark"])
-        glass = self._blur_crop(backdrop, (x1, y1, x2, y2), blur_radius=blur, vibrancy=1.18)
+        glass = self._blur_crop(backdrop, (x1, y1, x2, y2), blur_radius=blur, vibrancy=1.22)
 
         if tint_override is not None:
             fill_rgba = tint_override
@@ -266,14 +259,13 @@ class GlassEngine:
 
         glass = Image.alpha_composite(glass, Image.new("RGBA", (w, h), fill_rgba))
 
-        # 顶部极柔微光过渡（无塑料半圆切片）
         if surface != "well":
             wash = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             wd = ImageDraw.Draw(wash)
             wa = th["wash_alpha"]
-            top_band = max(12, int(h * 0.22))
+            top_band = max(14, int(h * 0.24))
             for yy in range(top_band):
-                a = int(wa * (1.0 - yy / top_band))
+                a = int(wa * pow(1.0 - yy / top_band, 1.3))
                 wd.line([(0, yy), (w, yy)], fill=(255, 255, 255, a))
             glass = Image.alpha_composite(glass, wash)
 
@@ -282,7 +274,10 @@ class GlassEngine:
         mask = _aa_rounded_mask(w, h, radius)
         glass.putalpha(mask)
 
-        rim = _directional_rim(w, h, radius, th["rim_top"], th["rim_bot"], width=1)
+        rim_top = th["rim_top"]
+        if surface == "card" and theme == "dark":
+            rim_top = (255, 255, 255, 58)
+        rim = _directional_rim(w, h, radius, rim_top, th["rim_bot"], width=1)
         glass = Image.alpha_composite(glass, rim)
 
         if not shadow or pad == 0:
@@ -294,9 +289,9 @@ class GlassEngine:
         out = Image.new("RGBA", (ow, oh), (0, 0, 0, 0))
         sh = Image.new("RGBA", (ow, oh), (0, 0, 0, 0))
         ImageDraw.Draw(sh).rounded_rectangle(
-            (pad, pad + 3, pad + w - 1, pad + h + 2), radius=radius, fill=th["shadow_color"]
+            (pad, pad + 4, pad + w - 1, pad + h + 3), radius=radius, fill=th["shadow_color"]
         )
-        sh = sh.filter(ImageFilter.GaussianBlur(max(5, pad // 2)))
+        sh = sh.filter(ImageFilter.GaussianBlur(max(6, pad // 2)))
         out = Image.alpha_composite(out, sh)
         out.alpha_composite(glass, (pad, pad))
 
@@ -331,48 +326,51 @@ class GlassEngine:
 
         palette = {
             "primary": (
-                (10, 132, 255, 224 if not hovered else 244) if is_dark else (0, 122, 255, 228 if not hovered else 246),
-                (190, 228, 255, 165),
+                (37, 137, 255, 232 if not hovered else 248) if is_dark else (0, 113, 227, 236 if not hovered else 250),
+                (206, 234, 255, 165),
+                (206, 234, 255, 42),
             ),
             "secondary": (
-                (255, 255, 255, (34 if hovered else 18) if is_dark else (240 if hovered else 192)),
-                (255, 255, 255, (105 if hovered else 76) if is_dark else 235),
+                (255, 255, 255, (30 if hovered else 15)) if is_dark else (238, 243, 249, (242 if hovered else 218)),
+                (255, 255, 255, (96 if hovered else 64)) if is_dark else (138, 158, 184, (148 if hovered else 112)),
+                (255, 255, 255, 22) if is_dark else (138, 158, 184, 88),
             ),
             "segmented_active": (
-                (255, 255, 255, 42 if hovered else 30) if is_dark else (255, 255, 255, 240),
-                (255, 255, 255, 128 if is_dark else 255),
+                (255, 255, 255, 38 if hovered else 28) if is_dark else (255, 255, 255, 248),
+                (255, 255, 255, 118) if is_dark else (255, 255, 255, 255),
+                (255, 255, 255, 30) if is_dark else (152, 174, 200, 92),
             ),
             "success": (
-                (48, 209, 88, 52 if hovered else 34) if is_dark else (31, 157, 85, 42 if hovered else 28),
-                (130, 238, 164, 118),
+                (52, 211, 153, 46 if hovered else 30) if is_dark else (22, 156, 94, 38 if hovered else 24),
+                (130, 238, 184, 110),
+                (130, 238, 184, 32),
             ),
             "warning": (
-                (255, 159, 10, 56 if hovered else 36) if is_dark else (198, 125, 0, 44 if hovered else 30),
-                (255, 212, 128, 128),
+                (245, 158, 11, 48 if hovered else 32) if is_dark else (196, 120, 0, 38 if hovered else 26),
+                (255, 212, 128, 122),
+                (255, 212, 128, 36),
             ),
             "danger": (
-                (255, 69, 58, 68 if hovered else 42) if is_dark else (217, 48, 79, 48 if hovered else 32),
-                (255, 152, 148, 132),
+                (248, 113, 113, 58 if hovered else 36) if is_dark else (220, 53, 69, 44 if hovered else 28),
+                (255, 162, 162, 128),
+                (255, 162, 162, 36),
             ),
             "ghost": (
-                (255, 255, 255, 22 if is_dark else 160),
-                (255, 255, 255, 84 if is_dark else 210),
+                (255, 255, 255, 20 if is_dark else 160),
+                (255, 255, 255, 68 if is_dark else 190),
+                (255, 255, 255, 18 if is_dark else 110),
             ),
         }
-        fill_rgba, rim_top = palette.get(variant, palette["secondary"])
+        fill_rgba, rim_top, rim_bot = palette.get(variant, palette["secondary"])
 
-        pill = self._blur_crop(backdrop, (x1, y1, x2, y2), blur_radius=12, vibrancy=1.12)
+        pill = self._blur_crop(backdrop, (x1, y1, x2, y2), blur_radius=12, vibrancy=1.14)
         pill = Image.alpha_composite(pill, Image.new("RGBA", (w, h), fill_rgba))
 
-        # 仅保留极细的 1px 顶部玻璃折射边线，不再画厚重半透明塑料块
         mask = _aa_rounded_mask(w, h, rad)
         pill.putalpha(mask)
 
         if rim_top[3] > 0:
-            rim = _directional_rim(
-                w, h, rad, rim_top,
-                (rim_top[0], rim_top[1], rim_top[2], max(20, rim_top[3] // 4)),
-            )
+            rim = _directional_rim(w, h, rad, rim_top, rim_bot)
             pill = Image.alpha_composite(pill, rim)
 
         res = (pill, (x1, y1))
@@ -400,31 +398,31 @@ class GlassEngine:
         track = self._blur_crop(backdrop, (x1, y1, x2, y2), blur_radius=10, vibrancy=1.12)
 
         if on:
-            track_fill = (10, 132, 255, 220 if not hovered else 242) if is_dark else (0, 122, 255, 225 if not hovered else 245)
+            track_fill = (37, 137, 255, 224 if not hovered else 244) if is_dark else (0, 113, 227, 230 if not hovered else 246)
         else:
-            track_fill = (255, 255, 255, 36 if hovered else 24) if is_dark else (148, 163, 184, 120 if hovered else 92)
+            track_fill = (255, 255, 255, 34 if hovered else 22) if is_dark else (148, 163, 184, 130 if hovered else 104)
         track = Image.alpha_composite(track, Image.new("RGBA", (w, h), track_fill))
         track.putalpha(_aa_rounded_mask(w, h, rad))
 
-        rim_top = (180, 224, 255, 165) if on else ((255, 255, 255, 86) if is_dark else (255, 255, 255, 215))
-        track = Image.alpha_composite(track, _directional_rim(w, h, rad, rim_top, (255, 255, 255, 32)))
+        rim_top = (192, 228, 255, 160) if on else ((255, 255, 255, 78) if is_dark else (255, 255, 255, 220))
+        track = Image.alpha_composite(track, _directional_rim(w, h, rad, rim_top, (255, 255, 255, 28)))
 
         pad = 3
         kh = h - pad * 2
-        kw = max(kh, int(kh * 1.24))
+        kw = max(kh, int(kh * 1.18))
         kx1 = (w - pad - kw) if on else pad
         ky1 = pad
         kx2, ky2 = kx1 + kw, ky1 + kh
 
         k_sh = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         ImageDraw.Draw(k_sh).rounded_rectangle(
-            (kx1, ky1 + 1, kx2, ky2 + 2), radius=kh // 2, fill=(0, 0, 0, 72 if is_dark else 44)
+            (kx1, ky1 + 1, kx2, ky2 + 2), radius=kh // 2, fill=(0, 0, 0, 68 if is_dark else 42)
         )
         k_sh = k_sh.filter(ImageFilter.GaussianBlur(2))
         track = Image.alpha_composite(track, k_sh)
 
         knob = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(knob).rounded_rectangle((kx1, ky1, kx2, ky2), radius=kh // 2, fill=(250, 252, 255, 252))
+        ImageDraw.Draw(knob).rounded_rectangle((kx1, ky1, kx2, ky2), radius=kh // 2, fill=(252, 253, 255, 252))
         track = Image.alpha_composite(track, knob)
 
         res = (track, (x1, y1))
@@ -437,17 +435,48 @@ class GlassEngine:
             self._cache.move_to_end(key)
             return self._cache[key]
 
-        pad = 3 if glow else 0
+        pad = 3 if glow else 1
         s = size + pad * 2
-        img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        up = 4
+        su = s * up
+        pu = pad * up
+        img = Image.new("RGBA", (su, su), (0, 0, 0, 0))
         if glow:
-            g = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-            ImageDraw.Draw(g).ellipse((pad - 1, pad - 1, s - pad, s - pad), fill=(*rgb, 128))
-            g = g.filter(ImageFilter.GaussianBlur(2))
+            g = Image.new("RGBA", (su, su), (0, 0, 0, 0))
+            ImageDraw.Draw(g).ellipse((pu - up, pu - up, su - pu + up - 1, su - pu + up - 1), fill=(*rgb, 115))
+            g = g.filter(ImageFilter.GaussianBlur(2 * up))
             img = Image.alpha_composite(img, g)
-        ImageDraw.Draw(img).ellipse((pad, pad, s - pad - 1, s - pad - 1), fill=(*rgb, 255))
-        self._put_cache(key, img)
-        return img
+        ImageDraw.Draw(img).ellipse((pu, pu, su - pu - 1, su - pu - 1), fill=(*rgb, 255))
+        out = img.resize((s, s), Image.Resampling.LANCZOS)
+        self._put_cache(key, out)
+        return out
+
+    def step_dot(
+        self,
+        diameter: int,
+        core_rgba: tuple[int, int, int, int],
+        ring_rgba: tuple[int, int, int, int],
+        halo_rgba: tuple[int, int, int, int] | None = None,
+    ) -> Image.Image:
+        """极简流程节点：克制的玻璃光环 + 柔和实心圆点。"""
+        d = max(12, int(diameter))
+        key = ("step_dot", d, core_rgba, ring_rgba, halo_rgba)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
+        s = 2
+        canvas = d * s
+        img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(img)
+        if halo_rgba is not None:
+            dr.ellipse((2, 2, canvas - 3, canvas - 3), fill=halo_rgba, outline=ring_rgba, width=2)
+        else:
+            dr.ellipse((2, 2, canvas - 3, canvas - 3), outline=ring_rgba, width=2)
+        inset = max(5, int(canvas * 0.27))
+        dr.ellipse((inset, inset, canvas - inset - 1, canvas - inset - 1), fill=core_rgba)
+        out = img.resize((d, d), Image.Resampling.LANCZOS)
+        self._put_cache(key, out)
+        return out
 
     def app_icon(self, size: int, status: str | None = None) -> Image.Image:
         key = ("app_icon", size, status)

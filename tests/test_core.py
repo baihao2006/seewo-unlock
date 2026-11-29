@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SeewoUnlock v2.1.0 核心逻辑、Bug 回归与 Liquid Glass UI 冒烟测试。"""
+"""SeewoUnlock v2.2.0 核心逻辑、Bug 回归与 Liquid Glass UI 冒烟测试。"""
 import base64
 import ctypes
 import json
@@ -130,7 +130,7 @@ class CoreRegressionTests(unittest.TestCase):
             return shell.Result(["sc.exe", *args], code=0, out="SUCCESS")
 
         snap = detect.Snapshot()
-        snap.services = ["SeewoCoreService"]
+        snap.services = ["SeewoCoreService", "SWAce"]
         snap.drivers = ["SeewoKeLiteLady"]
         cfg = config.Config(config.DEFAULTS)
         cfg["DisableKernelDrivers"] = 1
@@ -140,13 +140,25 @@ class CoreRegressionTests(unittest.TestCase):
             ok = ServicesModule().run(ctx)
 
         self.assertTrue(ok)
-        # 对普通服务：failure -> config disabled -> stop
+        # 对普通服务：failure -> config disabled -> stop；SWAce 自动跳过
         self.assertEqual(calls[0][0], "failure")
         self.assertEqual(calls[1][0], "config")
         self.assertEqual(calls[2][0], "stop")
         # 对内核驱动：跳过 failure，直接 config disabled -> stop
         self.assertEqual(calls[3], ("config", "SeewoKeLiteLady", "start=", "disabled"))
         self.assertEqual(calls[4], ("stop", "SeewoKeLiteLady"))
+
+        # 验证 NOT_STOPPABLE (1052，如 SeewoCoreService) 在 disable 成功后不误报 FAIL
+        def fake_sc_1052(*args, **_kw):
+            if args[0] == "stop":
+                return shell.Result(["sc.exe", *args], code=1052, out="requested control is not valid")
+            return shell.Result(["sc.exe", *args], code=0, out="SUCCESS")
+
+        snap2 = detect.Snapshot()
+        snap2.services = ["SeewoCoreService"]
+        ctx2 = Context(config.Config(config.DEFAULTS), snap2)
+        with mock.patch.object(shell, "sc", side_effect=fake_sc_1052):
+            self.assertTrue(ServicesModule().run(ctx2))
 
     def test_freeze_extract_exe_path(self):
         self.assertEqual(
@@ -163,11 +175,15 @@ class CoreRegressionTests(unittest.TestCase):
         )
 
     def test_daemon_config_mode_and_mutex_close(self):
+        self.assertEqual(config.DEFAULTS["Mode"], "Preemptive")
         cfg = config.Config(config.DEFAULTS)
+        self.assertEqual(cfg.as_mode(), "Preemptive")
+        cfg["Mode"] = "ondemand"
+        self.assertEqual(cfg.as_mode(), "OnDemand")
         cfg["Mode"] = "preemptive"
         self.assertEqual(cfg.as_mode(), "Preemptive")
         cfg["Mode"] = "other"
-        self.assertEqual(cfg.as_mode(), "OnDemand")
+        self.assertEqual(cfg.as_mode(), "Preemptive")
 
         with mock.patch.object(win32, "close_handle") as closer, mock.patch("ctypes.WinDLL") as dll:
             k32 = dll.return_value
@@ -263,11 +279,12 @@ class CoreRegressionTests(unittest.TestCase):
                     # 2. 验证每个缓存的 PhotoImage 都持有独立原始 PIL.Image，不发生地址碰撞
                     cached_imgs = [img for img, _photo in app.surface._photo_cache.values()]
                     self.assertEqual(len({id(i) for i in cached_imgs}), len(cached_imgs))
-                    # 验证 4 个右上角小图标均拥有不同 PhotoImage 实例
-                    sun_p = app.surface._photo_cache[id(app.engine.glyph("sun", app.surface.s(15), (241, 245, 249, 235)))][1]
-                    min_p = app.surface._photo_cache[id(app.engine.glyph("minimize", app.surface.s(15), (241, 245, 249, 235)))][1]
-                    tray_p = app.surface._photo_cache[id(app.engine.glyph("tray", app.surface.s(15), (241, 245, 249, 235)))][1]
-                    cls_p = app.surface._photo_cache[id(app.engine.glyph("close", app.surface.s(15), (241, 245, 249, 235)))][1]
+                    # 验证 4 个右上角无边框小图标均拥有不同 PhotoImage 实例
+                    base_col = (196, 208, 224, 210)
+                    sun_p = app.surface._photo_cache[id(app.engine.glyph("sun", app.surface.s(14), base_col))][1]
+                    min_p = app.surface._photo_cache[id(app.engine.glyph("minimize", app.surface.s(14), base_col))][1]
+                    tray_p = app.surface._photo_cache[id(app.engine.glyph("tray", app.surface.s(14), base_col))][1]
+                    cls_p = app.surface._photo_cache[id(app.engine.glyph("close", app.surface.s(14), base_col))][1]
                     self.assertEqual(len({id(sun_p), id(min_p), id(tray_p), id(cls_p)}), 4)
 
                     # 3. 验证日志滚轮偏移量正确钳位
@@ -278,10 +295,12 @@ class CoreRegressionTests(unittest.TestCase):
                             app._on_wheel(ev)
                         self.assertEqual(app.log_offset, 7)
 
-                    # 4. 验证作者 GitHub 主页与项目仓库按钮存在且点击打开正确链接
+                    # 4. 验证总览页开关、作者主页与项目仓库按钮存在且点击打开正确链接
                     app._switch_tab("overview")
                     app.root.update()
                     ov_keys = {h["hover_key"] for h in app.surface._hits if h["hover_key"]}
+                    self.assertIn("act:toggle_guard", ov_keys)
+                    self.assertIn("act:toggle_autostart", ov_keys)
                     self.assertIn("act:open_author", ov_keys)
                     self.assertIn("act:open_repo", ov_keys)
 
@@ -379,6 +398,187 @@ class CoreRegressionTests(unittest.TestCase):
             args = swp.call_args[0]
             self.assertEqual((args[1], args[2], args[3], args[4]), (-32000, -32000, 0, 0))
             self.assertTrue(bool(args[5] & win32.SWP_NOSIZE))
+
+    def test_shell_decode_gbk_cp936_no_garbled_chinese(self):
+        sample_zh = '成功: 成功创建计划任务 "SeewoGuardian"。\r\n错误: 拒绝访问。\r\n'
+        gbk_bytes = sample_zh.encode("gb18030")
+        with (
+            mock.patch.object(win32, "oem_encoding", return_value="gb18030"),
+            mock.patch.object(win32, "ansi_encoding", return_value="gb18030"),
+        ):
+            decoded = shell.decode_console_bytes(gbk_bytes)
+        self.assertEqual(decoded, sample_zh)
+        self.assertNotIn("\ufffd", decoded)
+
+        bom_utf8 = sample_zh.encode("utf-8-sig")
+        self.assertEqual(shell.decode_console_bytes(bom_utf8), sample_zh)
+
+    def test_log_utf8_bom_and_mixed_encoding_seed(self):
+        import logging
+        from seewo_unlock import log as log_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "guardian.log")
+            h1 = log_mod._Utf8BomRotatingFileHandler(p, maxBytes=1024 * 64, backupCount=1, encoding="utf-8")
+            rec = logging.LogRecord("seewo", logging.INFO, "", 1, "中文日志测试", (), None)
+            h1.emit(rec)
+            h1.close()
+
+            # 二次追加打开不应插入重复 BOM
+            h2 = log_mod._Utf8BomRotatingFileHandler(p, maxBytes=1024 * 64, backupCount=1, encoding="utf-8")
+            h2.emit(rec)
+            h2.close()
+
+            with open(p, "rb") as f:
+                raw = f.read()
+            self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+            self.assertEqual(raw.count(b"\xef\xbb\xbf"), 1)
+
+            # 混合 UTF-8 BOM 行与旧版 GBK 行均可无乱码读取
+            mixed_path = os.path.join(tmp, "mixed.log")
+            with open(mixed_path, "wb") as f:
+                f.write("2026-11-29 08:00:01 [INFO ] [pid 10] UTF8中文行\r\n".encode("utf-8-sig"))
+                f.write("2026-11-29 08:00:02 [WARN ] [pid 10] GBK旧日志行\r\n".encode("gb18030"))
+            prev_ring = list(log_mod._ring)
+            try:
+                log_mod.clear_entries()
+                log_mod._seed_from_file(mixed_path)
+                entries = log_mod.recent_entries()
+                self.assertEqual(len(entries), 2)
+                self.assertEqual(entries[0][2], "UTF8中文行")
+                self.assertEqual(entries[1][2], "GBK旧日志行")
+            finally:
+                with log_mod._lock:
+                    log_mod._ring.clear()
+                    log_mod._ring.extend(prev_ring)
+
+    def test_persist_xml_autostart_and_boot_sweep_no_watch_mutex(self):
+        import xml.etree.ElementTree as ET
+        from seewo_unlock import persist
+
+        captured = {}
+
+        def fake_schtasks(*args, **_kw):
+            if args and args[0] == "/Create" and "/XML" in args:
+                tn = args[args.index("/TN") + 1]
+                xml_path = args[args.index("/XML") + 1]
+                with open(xml_path, "r", encoding="utf-16") as f:
+                    captured[tn] = f.read()
+                return shell.Result(["schtasks.exe", *args], code=0, out="SUCCESS")
+            return shell.Result(["schtasks.exe", *args], code=0, out="SUCCESS")
+
+        cfg = config.Config(config.DEFAULTS)
+        with (
+            mock.patch.object(win32, "is_admin", return_value=True),
+            mock.patch.object(shell, "schtasks", side_effect=fake_schtasks),
+            mock.patch.object(win32, "current_user_sid", return_value="S-1-5-21-100-200-300-1001"),
+            mock.patch.object(persist, "install_run_entry", return_value=True) as run_inst,
+        ):
+            ok, msg = persist.install_detailed(r"C:\ProgramData\SeewoGuardian\SeewoUnlock.exe", cfg)
+
+        self.assertTrue(ok)
+        self.assertIn("系统启动项", msg)
+        run_inst.assert_called_once_with(r"C:\ProgramData\SeewoGuardian\SeewoUnlock.exe", machine=True)
+        self.assertIn("SeewoGuardianBoot", captured)
+        self.assertIn("SeewoGuardian", captured)
+
+        boot_xml = captured["SeewoGuardianBoot"]
+        logon_xml = captured["SeewoGuardian"]
+        ET.fromstring(boot_xml)
+        ET.fromstring(logon_xml)
+
+        self.assertIn("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", boot_xml)
+        self.assertIn("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", boot_xml)
+        self.assertIn("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", boot_xml)
+        self.assertIn("<UserId>S-1-5-18</UserId>", boot_xml)
+        self.assertIn("--boot-watch --no-ui --no-elevate", boot_xml)
+
+        self.assertIn("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", logon_xml)
+        self.assertIn("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", logon_xml)
+        self.assertIn("<UserId>S-1-5-21-100-200-300-1001</UserId>", logon_xml)
+        self.assertIn("<LogonType>InteractiveToken</LogonType>", logon_xml)
+        self.assertIn("<RunLevel>HighestAvailable</RunLevel>", logon_xml)
+        self.assertIn("--ui --minimized --no-elevate", logon_xml)
+
+        # 验证非管理员点击自启可写入 HKCU Run 而不直接报错无权限
+        with (
+            mock.patch.object(win32, "is_admin", return_value=False),
+            mock.patch.object(persist, "install_run_entry", return_value=True) as hkcu_inst,
+        ):
+            ok_u, msg_u = persist.install_detailed(r"C:\ProgramData\SeewoGuardian\SeewoUnlock.exe", cfg)
+            self.assertTrue(ok_u)
+            self.assertIn("用户级自启", msg_u)
+            hkcu_inst.assert_called_once_with(r"C:\ProgramData\SeewoGuardian\SeewoUnlock.exe", machine=False)
+
+        # 验证 --autostart 检测到计划任务已运行常驻实例时静默退出不产生重复托盘
+        with (
+            mock.patch.object(daemon, "is_ui_running", return_value=True),
+            mock.patch.object(win32, "is_admin", return_value=False),
+        ):
+            self.assertEqual(cli.main(["--autostart"]), 0)
+
+        # 验证 --boot 早期压制绝不占用 Global\SeewoGuardian_watch 互斥锁
+        fake_snap = detect.Snapshot()
+        with (
+            mock.patch.object(daemon, "_acquire_mutex") as acq,
+            mock.patch.object(detect, "scan", return_value=fake_snap),
+            mock.patch.object(daemon, "_sleep_interruptible", return_value=False),
+        ):
+            self.assertTrue(daemon.run_boot_sweep(cfg))
+            acq.assert_not_called()
+
+    def test_filter_guard_query_failure_does_not_false_ok(self):
+        from seewo_unlock.modules.filter_guard import FilterGuardModule
+
+        cfg = config.Config(config.DEFAULTS)
+        snap = detect.Snapshot()
+        snap.filters = ["SeewoKeLiteLady"]
+        ctx = Context(cfg, snap, dry_run=False)
+
+        fail_res = shell.Result(["fltmc.exe", "unload", "SeewoKeLiteLady"], code=1, err="Access is denied")
+        with (
+            mock.patch.object(shell, "fltmc", return_value=fail_res),
+            mock.patch.object(shell, "sc", return_value=fail_res),
+            mock.patch.object(detect, "list_filters_checked", return_value=(False, [])),
+        ):
+            self.assertFalse(FilterGuardModule().run(ctx))
+
+    def test_processes_exited_handle_and_ipc_direct_opener(self):
+        import urllib.request
+        from seewo_unlock.modules.ipc import _LOCAL_OPENER
+        from seewo_unlock.modules.processes import ProcessesModule
+
+        # 验证 CDP 本地请求不挂载任何代理处理器（绕过系统代理）
+        active_proxies = [
+            h.proxies for h in _LOCAL_OPENER.handlers
+            if isinstance(h, urllib.request.ProxyHandler) and h.proxies
+        ]
+        self.assertEqual(active_proxies, [])
+
+        # 验证 TerminateProcess 返回 False 但句柄已就绪 (WAIT_OBJECT_0=0) 判定为已退出
+        cfg = config.Config(config.DEFAULTS)
+        snap = detect.Snapshot()
+        ctx = Context(cfg, snap, dry_run=False)
+        with (
+            mock.patch.object(win32, "open_process", return_value=(777, 0)),
+            mock.patch.object(win32, "terminate_process", return_value=False),
+            mock.patch.object(win32, "wait_for_single_object", return_value=0),
+            mock.patch.object(win32, "close_handle") as closer,
+        ):
+            self.assertTrue(ProcessesModule()._kill(1234, "SeewoCore.exe", ctx))
+            closer.assert_called_once_with(777)
+
+    def test_single_instance_ui_wake_and_autostart_toggle_consistency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sf = os.path.join(tmp, "show.flag")
+            with (
+                mock.patch.object(paths, "show_flag", return_value=sf),
+                mock.patch.object(daemon, "is_ui_running", return_value=True),
+                mock.patch.object(win32, "is_admin", return_value=True),
+            ):
+                rc = cli.main(["--ui", "--no-elevate"])
+                self.assertEqual(rc, 0)
+                self.assertTrue(os.path.exists(sf))
 
 
 if __name__ == "__main__":

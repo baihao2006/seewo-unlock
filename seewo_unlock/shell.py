@@ -1,14 +1,37 @@
 # -*- coding: utf-8 -*-
-"""sc / fltmc / schtasks / taskkill 统一执行器（隐藏窗口 + 超时 + 中文解码）。"""
-import locale
+"""sc / fltmc / schtasks / taskkill 统一执行器（隐藏窗口 + 超时 + Windows 代码页安全解码）。"""
 import subprocess
+
+from . import win32
 
 CREATE_NO_WINDOW = 0x08000000
 
-try:
-    ENC = locale.getpreferredencoding(False) or "mbcs"
-except Exception:
-    ENC = "mbcs"
+
+def decode_console_bytes(data: bytes) -> str:
+    """将 Windows 系统命令输出解码为 Unicode，避免 Python UTF-8 模式下中文 CP936 乱码。"""
+    if not data:
+        return ""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig", "replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", "replace")
+
+    oem_enc = win32.oem_encoding()
+    ansi_enc = win32.ansi_encoding()
+
+    # Windows 原生控制台工具（sc/fltmc/schtasks/taskkill）在 CREATE_NO_WINDOW 管道下
+    # 始终使用系统 OEM/ANSI 代码页（简体中文为 CP936 / gb18030，UTF-8 Beta 系统为 utf-8）。
+    order = []
+    for enc in (oem_enc, ansi_enc, "utf-8", "gb18030"):
+        if enc and enc not in order:
+            order.append(enc)
+
+    for enc in order:
+        try:
+            return data.decode(enc, "strict")
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode(order[0], "replace")
 
 
 class Result:
@@ -38,8 +61,8 @@ def run(args, timeout=20):
         p = subprocess.run(args, capture_output=True, timeout=timeout,
                            creationflags=CREATE_NO_WINDOW)
         return Result(args, p.returncode,
-                      p.stdout.decode(ENC, "replace"),
-                      p.stderr.decode(ENC, "replace"))
+                      decode_console_bytes(p.stdout),
+                      decode_console_bytes(p.stderr))
     except subprocess.TimeoutExpired:
         return Result(args, -1, "", "timeout", timeout=True)
     except FileNotFoundError as e:

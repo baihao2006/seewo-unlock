@@ -51,6 +51,9 @@ class ProcessesModule(Module):
             try:
                 ok = win32.terminate_process(h)
                 err2 = ctypes.get_last_error()
+                if not ok and win32.wait_for_single_object(h, 0) == 0:
+                    ctx.note(f"{name}({pid}) 已退出（句柄已就绪）")
+                    return True
                 ctx.note(f"{name}({pid}) TerminateProcess[0x1FFFFF] -> {ok} err={err2}")
                 if ok:
                     win32.wait_for_single_object(h, 1500)
@@ -67,7 +70,11 @@ class ProcessesModule(Module):
         if h:
             try:
                 ok = win32.terminate_process(h)
-                ctx.note(f"{name}({pid}) TerminateProcess[0x0001] -> {ok} err={ctypes.get_last_error()}")
+                err2 = ctypes.get_last_error()
+                if not ok and win32.wait_for_single_object(h, 0) == 0:
+                    ctx.note(f"{name}({pid}) 已退出（句柄已就绪）")
+                    return True
+                ctx.note(f"{name}({pid}) TerminateProcess[0x0001] -> {ok} err={err2}")
                 if ok:
                     win32.wait_for_single_object(h, 1500)
                     return True

@@ -112,6 +112,13 @@ def draw_glyph(kind: str, size: int, color_rgba: tuple[int, int, int, int]) -> I
         d.ellipse((S * 0.72 - nr, S * 0.36 - nr, S * 0.72 + nr, S * 0.36 + nr), outline=color_rgba, width=lw)
         d.line([(S * 0.26, S * 0.34), (S * 0.26, S * 0.66)], fill=color_rgba, width=lw)
         d.line([(S * 0.72, S * 0.46), (S * 0.72, S * 0.56), (S * 0.26, S * 0.62)], fill=color_rgba, width=lw)
+    elif kind == "folder":
+        # 极简文件夹轮廓图标
+        pts = [
+            (S * 0.16, S * 0.26), (S * 0.42, S * 0.26), (S * 0.50, S * 0.34),
+            (S * 0.84, S * 0.34), (S * 0.84, S * 0.76), (S * 0.16, S * 0.76),
+        ]
+        d.polygon(pts, outline=color_rgba, width=lw)
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -163,14 +170,18 @@ class PillowSurface(BaseSurface):
         self.image.alpha_composite(img, (int(pos[0]), int(pos[1])))
 
     def _fit_text(self, text: str, font, max_px: int) -> str:
-        if max_px <= 0:
+        if max_px <= 0 or self._draw.textlength(text, font=font) <= max_px:
             return text
-        if self._draw.textlength(text, font=font) <= max_px:
-            return text
-        t = text
-        while len(t) > 1 and self._draw.textlength(t + "…", font=font) > max_px:
-            t = t[:-1]
-        return t + "…"
+        lo, hi = 1, len(text) - 1
+        best = 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if self._draw.textlength(text[:mid] + "…", font=font) <= max_px:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return text[:best] + "…"
 
     def draw_text(self, x: float, y: float, text: str, size: int = 13, color: str = "#FFFFFF",
                   bold: bool = False, anchor: str = "nw", mono: bool = False, max_width: int = 0):
@@ -272,7 +283,8 @@ class TkCanvasSurface(BaseSurface):
 
     def _tk_font(self, size: int, bold: bool, mono: bool):
         px = max(9, self.s(size))
-        fam = "Cascadia Mono" if mono else "Microsoft YaHei UI"
+        # Consolas 在所有 Windows 7/10/11 系统预装；中文消息走 Microsoft YaHei UI，避免缺字乱码
+        fam = "Consolas" if mono else "Microsoft YaHei UI"
         weight = "bold" if bold else "normal"
         return (fam, -px, weight)
 
@@ -287,10 +299,16 @@ class TkCanvasSurface(BaseSurface):
             self._font_measure[kf] = tf
         if tf.measure(text) <= max_px:
             return text
-        t = text
-        while len(t) > 1 and tf.measure(t + "…") > max_px:
-            t = t[:-1]
-        return t + "…"
+        lo, hi = 1, len(text) - 1
+        best = 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if tf.measure(text[:mid] + "…") <= max_px:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return text[:best] + "…"
 
     def draw_text(self, x: float, y: float, text: str, size: int = 13, color: str = "#FFFFFF",
                   bold: bool = False, anchor: str = "nw", mono: bool = False, max_width: int = 0):
