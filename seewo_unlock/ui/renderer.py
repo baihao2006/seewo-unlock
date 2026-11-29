@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """SeewoUnlock Liquid Glass UI 共享排版与渲染器（极简克制风格 · 实时 Canvas 与离线预览共用）。"""
+from .. import components
 from .glass import THEMES
 from .widgets import LOGICAL_H, LOGICAL_W
 
@@ -12,17 +13,6 @@ def filter_log_entries(entries, filter_key: str):
     if filter_key == "module":
         return [e for e in entries if any(t in e[2] for t in _MODULE_TAGS) or "处置" in e[2] or "扫描" in e[2]]
     return list(entries)
-
-
-PIPELINE_META = [
-    ("Filter", "01", "卸载过滤", "fltmc unload SeewoKeLiteLady", "UnloadFilters"),
-    ("Service", "02", "停用服务", "清 sc failure + disabled + stop", "DisableServices"),
-    ("Process", "03", "结束进程", "0x1FFFFF -> 0x0001 -> taskkill", "KillSeewoProcesses"),
-    ("Window", "04", "移出窗口", "SetWindowPos(-32000, -32000)", "WindowFallback"),
-    ("Freeze", "05", "还原卡", "SeewoFreezeUI /disableCover", "FreezeReset"),
-    ("Ipc", "06", "IPC 解锁", "stopScreenLock (CDP 调试口)", "IpcUnlock"),
-    ("Report", "07", "验证落盘", "校验锁屏清零并写入报告", None),
-]
 
 
 def _rgb_tuple(hex_color: str) -> tuple[int, int, int]:
@@ -139,12 +129,15 @@ def render_ui(surface, engine, state: dict, callbacks: dict | None = None):
 
     if tab == "overview":
         _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, cb)
-    elif tab == "pipeline":
-        _render_pipeline(surface, engine, backdrop, th, theme, mood, hover, state, cb)
+    elif tab == "components":
+        _render_components(surface, engine, backdrop, th, theme, mood, hover, state, cb)
     elif tab == "settings":
         _render_settings(surface, engine, backdrop, th, theme, mood, hover, state, cb)
     elif tab == "logs":
         _render_logs(surface, engine, backdrop, th, theme, mood, hover, state, cb)
+
+    if state.get("admin_modal"):
+        _render_admin_modal(surface, engine, backdrop, th, theme, mood, hover, cb)
 
     toast = state.get("toast")
     if toast:
@@ -159,10 +152,10 @@ def _render_header(surface, engine, backdrop, th, theme, mood, tab, hover, state
     ico = engine.app_icon(size=ico_sz)
     surface.draw_image(ico, (surface.s(32), surface.s(24)))
     surface.draw_text(68, 37, "SeewoUnlock", size=14, color=th["text_primary"], bold=True, anchor="w")
-    ver = str(state.get("version", "2.2.0")).lstrip("v")
+    ver = str(state.get("version", "2.3.0")).lstrip("v")
     surface.draw_text(168, 38, ver, size=11, color=th["text_muted"], anchor="w", mono=True)
 
-    # 中：轻盈悬浮玻璃胶囊导航（总览 / 处置 / 配置 / 日志）
+    # 中：轻盈悬浮玻璃胶囊导航（总览 / 组件 / 配置 / 日志）
     seg_box = (358, 19, 622, 55)
     seg_img, seg_pos = engine.glass_card(
         backdrop, surface.sbox(seg_box), radius=surface.s(18),
@@ -170,7 +163,12 @@ def _render_header(surface, engine, backdrop, th, theme, mood, tab, hover, state
     )
     surface.draw_image(seg_img, seg_pos)
 
-    tabs = [("overview", "总览"), ("pipeline", "处置"), ("settings", "配置"), ("logs", "日志")]
+    tabs = [
+        ("overview", "总览"),
+        ("components", "组件"),
+        ("settings", "配置"),
+        ("logs", "日志"),
+    ]
     tx = 362
     tw = 63
     gap = 2
@@ -241,16 +239,12 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
     surface.draw_image(hero_img, hero_pos)
 
     locks = state.get("lock_count", 0)
-    busy = bool(state.get("busy"))
     mode = state.get("mode", "Preemptive")
     is_preemptive = (mode == "Preemptive")
     guard_state = state.get("guard_state", "paused")
     guard_on = guard_state in ("embedded", "external")
 
-    if busy:
-        eyebrow_txt, status_col = "正在执行处置链路", th["accent"]
-        title_txt = "正在解除希沃锁屏"
-    elif locks > 0:
+    if locks > 0:
         eyebrow_txt, status_col = "发现全屏锁屏阻挡", th["coral"]
         title_txt = f"检测到 {locks} 个锁屏窗口"
     elif guard_on:
@@ -261,26 +255,27 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
         eyebrow_txt, status_col = "后台守护已暂停", th["text_muted"]
         title_txt = "未检测到希沃锁屏"
 
-    # 左侧：主状态与双核心操作
+    # 左侧：主状态与双操作（移除手动处置按钮防止误触，守护由后台自动执行）
     dot = engine.badge_dot(max(5, surface.s(6)), _rgb_tuple(status_col), glow=(status_col != th["text_muted"]))
     surface.draw_image(dot, (surface.s(60), surface.s(118) - dot.height // 2))
     surface.draw_text(76, 118, eyebrow_txt, size=12, color=status_col, bold=False, anchor="w")
 
     surface.draw_text(60, 138, title_txt, size=25, color=th["text_primary"], bold=True, max_width=530)
 
+    cfg_dict = state.get("cfg", {})
+    scope_txt = state.get("scope_text") or components.describe_scope(cfg_dict)
     poll_s = state.get("poll_seconds", 3)
     last_time = state.get("last_action_time", "暂无")
     last_sum = state.get("last_action_summary", "")
-    mode_hint = "发现希沃进程或驱动自动压制" if is_preemptive else "仅在检测到全屏锁屏时触发"
-    meta_line = f"{mode_hint} · 每 {poll_s} 秒巡检"
+    meta_line = f"{scope_txt} · 每 {poll_s} 秒巡检"
     if last_time and last_time != "暂无":
-        meta_line += f" · 上次 {last_time}" + (f" ({last_sum})" if last_sum else "")
+        meta_line += f" · 上次拦截 {last_time}" + (f" ({last_sum})" if last_sum else "")
     surface.draw_text(60, 177, meta_line, size=12, color=th["text_secondary"], max_width=532)
 
     _pill_with_text(
         surface, engine, backdrop, (60, 214, 186, 252), theme, mood,
-        "primary", "立即处置", "#FFFFFF", font_size=13, bold=True,
-        hover_key="act:fix", hovered=(hover == "act:fix"), callback=cb.get("act:fix"), radius=19,
+        "primary", "选择组件", "#FFFFFF", font_size=13, bold=True,
+        hover_key="ov:components", hovered=(hover == "ov:components"), callback=cb.get("tab:components"), radius=19,
     )
     _pill_with_text(
         surface, engine, backdrop, (198, 214, 312, 252), theme, mood,
@@ -294,7 +289,7 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
     # 右侧：两个几何完全对称的极简开关行（围绕 Hero 中线 y=183 分布）
     guard_title = "主动守护" if is_preemptive else "后台守护"
     if guard_state == "embedded":
-        guard_sub = "运行中 · 发现希沃自动压制" if is_preemptive else "运行中 · 按需监测锁屏"
+        guard_sub = f"运行中 · {scope_txt}" if is_preemptive else "运行中 · 按需监测锁屏"
     elif guard_state == "external":
         guard_sub = "外部守护进程运行中"
     else:
@@ -351,7 +346,9 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
 
     lock_cnt = state.get("lock_count", 0)
     proc_cnt = state.get("proc_count", 0)
+    proc_tgt = state.get("proc_targeted", 0)
     flt_cnt = state.get("filter_count", 0)
+    flt_tgt = state.get("filter_targeted", 0)
     svc_cnt = state.get("service_count", 0) + state.get("driver_count", 0)
 
     metrics = [
@@ -363,15 +360,15 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
         ),
         (
             "希沃进程", str(proc_cnt),
-            th["amber"] if proc_cnt > 0 else th["emerald"],
+            th["amber"] if proc_tgt > 0 else (th["accent_soft"] if proc_cnt > 0 else th["emerald"]),
             state.get("proc_detail", "无运行进程"),
-            proc_cnt > 0,
+            proc_tgt > 0,
         ),
         (
             "过滤驱动", str(flt_cnt),
-            th["coral"] if flt_cnt > 0 else th["accent_soft"],
+            th["coral"] if flt_tgt > 0 else (th["accent_soft"] if flt_cnt > 0 else th["emerald"]),
             state.get("filter_detail", "SeewoKeLiteLady 未加载"),
-            flt_cnt > 0,
+            flt_tgt > 0,
         ),
         (
             "服务与驱动", str(svc_cnt),
@@ -394,7 +391,7 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
         detail_col = dot_hex if highlight else th["text_muted"]
         surface.draw_text(px, 402, detail, size=11, color=detail_col, max_width=col_w - 48)
 
-    # ---- Tier 3: 极简 7 节点处置进度带 (x=32..948, y=460..566) ----
+    # ---- Tier 3: 极简 8 组件屏蔽策略带 (x=32..948, y=460..566) ----
     strip_box = (32, 460, 948, 566)
     simg, spos = engine.glass_card(
         backdrop, surface.sbox(strip_box), radius=surface.s(20),
@@ -402,54 +399,58 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
     )
     surface.draw_image(simg, spos)
 
-    surface.draw_text(58, 478, "处置链路", size=12, color=th["text_secondary"], bold=True)
-    detail_link_col = th["accent_soft"] if hover == "tab:pipeline" else th["text_muted"]
-    surface.draw_text(922, 485, "查看 7 阶段详情 →", size=11, color=detail_link_col, anchor="e")
-    surface.register_hit((806, 472, 932, 498), callback=cb.get("tab:pipeline"), hover_key="tab:pipeline")
+    enabled_set = components.enabled_keys(cfg_dict)
+    auto_sd = (
+        [] if components.is_enabled(cfg_dict, "self_defense")
+        else components.needs_self_defense_prerequisite(cfg_dict, snap=None, force=True)
+    )
+    comp_rt = state.get("comp_runtime") or {}
 
-    step_states = state.get("step_states", {})
+    surface.draw_text(58, 478, "屏蔽策略", size=12, color=th["text_secondary"], bold=True)
+    surface.draw_text(
+        122, 479, f"已选 {len(enabled_set)}/{len(components.COMPONENTS)} 项 · {scope_txt}",
+        size=11, color=th["text_muted"], max_width=580,
+    )
+    comp_link_col = th["accent_soft"] if hover == "ov:scope_link" else th["text_muted"]
+    surface.draw_text(922, 485, "管理屏蔽组件 →", size=11, color=comp_link_col, anchor="e")
+    surface.register_hit((798, 472, 932, 498), callback=cb.get("tab:components"), hover_key="ov:scope_link")
+
     is_dark = theme == "dark"
-    xs = [96 + i * 131 for i in range(7)]
+    xs = [88 + i * 115 for i in range(len(components.COMPONENTS))]
     cy_node = 516
     surface.draw_line(xs[0] + 10, cy_node, xs[-1] - 10, cy_node, th["divider"], 1)
 
-    for idx, (mod_name, _num, zh_title, _desc, cfg_key) in enumerate(PIPELINE_META):
+    for idx, spec in enumerate(components.COMPONENTS):
         nx = xs[idx]
-        st = step_states.get(mod_name, "idle")
-        if st == "idle" and cfg_key and not state.get("cfg", {}).get(cfg_key, True):
-            st = "disabled"
+        is_on = (spec.key in enabled_set)
+        rt = comp_rt.get(spec.key) or {}
+        has_live = bool(rt.get("lock_windows") or rt.get("procs") or rt.get("filters"))
 
-        if st == "ok":
+        if is_on and has_live:
+            rgb = _rgb_tuple(th["coral"] if spec.is_lockscreen else th["amber"])
+            sdot = engine.step_dot(surface.s(18), (*rgb, 240), (*rgb, 165), (*rgb, 38))
+            lbl_col = th["coral"] if spec.is_lockscreen else th["amber"]
+        elif is_on:
             rgb = _rgb_tuple(th["emerald"])
             sdot = engine.step_dot(surface.s(18), (*rgb, 240), (*rgb, 150), (*rgb, 34))
             lbl_col = th["text_primary"]
-        elif st == "fail":
-            rgb = _rgb_tuple(th["coral"])
-            sdot = engine.step_dot(surface.s(18), (*rgb, 240), (*rgb, 165), (*rgb, 38))
-            lbl_col = th["coral"]
-        elif st == "skip":
-            rgb = _rgb_tuple(th["amber"])
-            sdot = engine.step_dot(surface.s(18), (*rgb, 235), (*rgb, 150), (*rgb, 30))
-            lbl_col = th["text_secondary"]
-        elif st == "running":
-            rgb = _rgb_tuple(th["accent"])
-            sdot = engine.step_dot(surface.s(18), (*rgb, 245), (*rgb, 190), (*rgb, 48))
+        elif spec.is_self_defense and auto_sd:
+            rgb = _rgb_tuple(th["accent_soft"])
+            sdot = engine.step_dot(surface.s(17), (*rgb, 230), (*rgb, 145), (*rgb, 28))
             lbl_col = th["accent_soft"]
-        elif st == "disabled":
+        else:
             c = (100, 114, 136, 120) if is_dark else (164, 178, 198, 160)
             r = (255, 255, 255, 28) if is_dark else (148, 163, 184, 90)
             sdot = engine.step_dot(surface.s(16), c, r, None)
             lbl_col = th["text_muted"]
-        else:
-            c = (148, 164, 188, 185) if is_dark else (100, 116, 139, 170)
-            r = (255, 255, 255, 58) if is_dark else (148, 163, 184, 130)
-            h = (255, 255, 255, 16) if is_dark else (255, 255, 255, 180)
-            sdot = engine.step_dot(surface.s(16), c, r, h)
-            lbl_col = th["text_secondary"]
 
         surface.draw_image(sdot, (surface.s(nx) - sdot.width // 2, surface.s(cy_node) - sdot.height // 2))
-        surface.draw_text(nx, 543, zh_title, size=11, color=lbl_col, bold=False, anchor="center")
-        surface.register_hit((nx - 46, 502, nx + 46, 558), callback=cb.get("tab:pipeline"), hover_key=f"node:{mod_name}")
+        surface.draw_text(nx, 543, spec.short_title, size=11, color=lbl_col, bold=False, anchor="center")
+        surface.register_hit(
+            (nx - 48, 502, nx + 48, 558),
+            callback=cb.get("tab:components"),
+            hover_key=f"ov_comp:{spec.key}",
+        )
 
     # ---- Open Whisper-Quiet Footer (y=582..620，光学齐平左右边距 x=32 / x=948) ----
     dir_col = th["text_primary"] if hover == "act:opendir" else th["text_muted"]
@@ -477,104 +478,232 @@ def _render_overview(surface, engine, backdrop, th, theme, mood, hover, state, c
     )
 
 
-def _render_pipeline(surface, engine, backdrop, th, theme, mood, hover, state, cb):
-    bar_box = (32, 86, 948, 140)
-    bimg, bpos = engine.glass_card(
-        backdrop, surface.sbox(bar_box), radius=surface.s(18),
+def _render_components(surface, engine, backdrop, th, theme, mood, hover, state, cb):
+    cfg = state.get("cfg", {})
+    enabled_set = components.enabled_keys(cfg)
+    total_cnt = len(components.COMPONENTS)
+    enabled_cnt = len(enabled_set)
+    cur_preset = components.active_preset(cfg)
+    auto_sd = (
+        [] if components.is_enabled(cfg, "self_defense")
+        else components.needs_self_defense_prerequisite(cfg, snap=None, force=True)
+    )
+    comp_rt = state.get("comp_runtime") or {}
+
+    # ---- 顶部策略概览与一键预设栏 (x=32..948, y=86..148) ----
+    top_box = (32, 86, 948, 148)
+    timg, tpos = engine.glass_card(
+        backdrop, surface.sbox(top_box), radius=surface.s(18),
         theme=theme, mood=mood, surface="elevated", blur=22, pad_out=surface.s(10),
     )
-    surface.draw_image(bimg, bpos)
-    surface.draw_text(54, 99, "7 阶段处置链路", size=14, color=th["text_primary"], bold=True)
-    surface.draw_text(
-        54, 120,
-        f"上次执行: {state.get('last_action_time', '暂无')} · {state.get('last_action_summary', '待命')}",
-        size=11, color=th["text_muted"], max_width=430,
-    )
+    surface.draw_image(timg, tpos)
 
-    _pill_with_text(
-        surface, engine, backdrop, (576, 96, 692, 130), theme, mood,
-        "primary", "立即处置", "#FFFFFF", font_size=12, bold=True,
-        hover_key="act:fix", hovered=(hover == "act:fix"), callback=cb.get("act:fix"), radius=17,
-    )
-    _pill_with_text(
-        surface, engine, backdrop, (702, 96, 812, 130), theme, mood,
-        "secondary", "模拟运行", th["text_primary"], font_size=12, bold=False,
-        hover_key="act:dry", hovered=(hover == "act:dry"), callback=cb.get("act:dry"), radius=17,
-    )
-    _pill_with_text(
-        surface, engine, backdrop, (822, 96, 930, 130), theme, mood,
-        "secondary", "IPC 解锁", th["text_primary"], font_size=12, bold=False,
-        hover_key="act:ipc", hovered=(hover == "act:ipc"), callback=cb.get("act:ipc"), radius=17,
-    )
+    surface.draw_text(54, 99, "希沃屏蔽组件", size=14, color=th["text_primary"], bold=True)
+    if auto_sd:
+        sub_txt = f"已选 {enabled_cnt}/{total_cnt} 项 · 处置受保护组件时将自动前置卸载自保护驱动"
+    elif enabled_set == {"lockscreen"}:
+        sub_txt = f"已选 {enabled_cnt}/{total_cnt} 项 · 默认仅屏蔽全屏锁屏窗口，其余组件保持放行"
+    elif enabled_cnt == 0:
+        sub_txt = f"已选 0/{total_cnt} 项 · 请勾选至少一项需要屏蔽的组件"
+    else:
+        sub_txt = f"已选 {enabled_cnt}/{total_cnt} 项 · 点击任意组件开关即时生效并保存"
+    surface.draw_text(54, 122, sub_txt, size=11, color=th["text_secondary"], max_width=494)
 
-    step_states = state.get("step_states", {})
-    step_notes = state.get("step_notes", {})
-    cfg_dict = state.get("cfg", {})
+    pwell = (560, 98, 932, 136)
+    pwimg, pwpos = engine.glass_card(
+        backdrop, surface.sbox(pwell), radius=surface.s(16),
+        theme=theme, mood=mood, surface="well", blur=10, shadow=False,
+    )
+    surface.draw_image(pwimg, pwpos)
 
-    for idx, (mod_name, num, zh_title, desc, cfg_key) in enumerate(PIPELINE_META[:6]):
+    preset_boxes = [
+        ("lockscreen_only", "仅屏蔽锁屏", (564, 102, 676, 132)),
+        ("unlock_core", "解除锁屏管控", (678, 102, 812, 132)),
+        ("block_all", "全部屏蔽", (814, 102, 928, 132)),
+    ]
+    for pid, plbl, pbox in preset_boxes:
+        active = (cur_preset == pid)
+        hk = f"comp_preset:{pid}"
+        _pill_with_text(
+            surface, engine, backdrop, pbox, theme, mood,
+            "segmented_active" if active else "ghost",
+            plbl, th["text_primary"] if active else th["text_secondary"],
+            font_size=11, bold=active, hover_key=hk, hovered=(hover == hk),
+            callback=cb.get(hk), radius=13,
+        )
+
+    # ---- 2 × 4 希沃组件卡片网格 (x=32..948, y=162..562) ----
+    for idx, spec in enumerate(components.COMPONENTS):
         col = idx % 2
         row = idx // 2
         x1 = 32 + col * 466
-        y1 = 156 + row * 116
-        box = (x1, y1, x1 + 450, y1 + 104)
+        y1 = 162 + row * 103
+        x2 = x1 + 450
+        y2 = y1 + 91
+        box = (x1, y1, x2, y2)
+
+        is_on = (spec.key in enabled_set)
+        hk = f"comp_toggle:{spec.key}"
+        is_hov = (hover == hk)
         cimg, cpos = engine.glass_card(
             backdrop, surface.sbox(box), radius=surface.s(18),
-            theme=theme, mood=mood, surface="card", blur=20, pad_out=surface.s(10),
+            theme=theme, mood=mood, surface="elevated" if (is_on or is_hov) else "card",
+            blur=20, pad_out=surface.s(10),
         )
         surface.draw_image(cimg, cpos)
+        surface.register_hit(box, callback=cb.get(hk), hover_key=hk)
 
-        st = step_states.get(mod_name, "idle")
-        enabled = cfg_dict.get(cfg_key, True) if cfg_key else True
-        if st == "idle" and not enabled:
-            st = "disabled"
+        rt = comp_rt.get(spec.key) or {}
+        locks = rt.get("lock_windows") or []
+        procs = rt.get("procs") or []
+        svcs = rt.get("services") or []
+        drvs = rt.get("drivers") or []
+        flts = rt.get("filters") or []
 
-        st_map = {
-            "ok": ("成功", th["emerald"]),
-            "fail": ("失败", th["coral"]),
-            "skip": ("跳过", th["amber"]),
-            "running": ("执行中", th["accent"]),
-            "disabled": ("已关闭", th["text_muted"]),
-            "idle": ("待命", th["text_secondary"]),
-        }
-        st_lbl, st_col = st_map.get(st, st_map["idle"])
+        # 实时状态点、角标与本机检测行
+        if spec.is_lockscreen:
+            if locks:
+                dot_hex = th["coral"]
+                dot_glow = True
+                badge_txt = f"锁屏中 ({len(locks)})" if is_on else "锁屏中 · 未屏蔽"
+                badge_col = th["coral"]
+                live_txt = f"当前检测: {len(locks)} 个全屏锁屏窗 ({locks[0].proc or '未知进程'})"
+                live_col = th["coral"]
+            elif is_on:
+                dot_hex, dot_glow = th["emerald"], True
+                badge_txt, badge_col = "默认启用", th["emerald"]
+                live_txt, live_col = "当前状态: 无全屏锁屏窗口", th["text_muted"]
+            else:
+                dot_hex, dot_glow = th["text_muted"], False
+                badge_txt, badge_col = "已关闭", th["text_muted"]
+                live_txt, live_col = "当前未启用锁屏窗口移出保护", th["text_muted"]
+        elif spec.is_self_defense:
+            if flts:
+                dot_hex = th["coral"] if is_on else th["amber"]
+                dot_glow = True
+                badge_txt = "已加载 · 将卸载" if is_on else ("自动联动" if auto_sd else "已加载 · 放行")
+                badge_col = th["coral"] if is_on else (th["accent_soft"] if auto_sd else th["amber"])
+                live_txt = f"本机检测: {', '.join(flts)} 已加载"
+                live_col = th["amber"] if not is_on else th["coral"]
+            elif is_on:
+                dot_hex, dot_glow = th["emerald"], True
+                badge_txt, badge_col = "已启用", th["emerald"]
+                live_txt, live_col = "本机状态: 未加载自保护过滤驱动", th["text_muted"]
+            elif auto_sd:
+                dot_hex, dot_glow = th["accent_soft"], False
+                badge_txt, badge_col = "自动联动", th["accent_soft"]
+                live_txt, live_col = "勾选受保护组件时将自动前置卸载，无需单独开启", th["accent_soft"]
+            else:
+                dot_hex, dot_glow = th["text_muted"], False
+                badge_txt, badge_col = "已放行", th["text_muted"]
+                live_txt = (
+                    f"已安装驱动: {', '.join(drvs[:2])}" if drvs else "本机状态: 未加载（默认不主动卸载）"
+                )
+                live_col = th["text_muted"]
+        else:
+            has_proc = bool(procs)
+            has_inst = bool(svcs or drvs)
+            if is_on:
+                dot_hex = th["amber"] if has_proc else th["emerald"]
+                dot_glow = True
+                badge_txt = "运行中 · 将屏蔽" if has_proc else "已启用"
+                badge_col = th["amber"] if has_proc else th["emerald"]
+            else:
+                if has_proc:
+                    dot_hex, dot_glow = th["accent_soft"], False
+                    badge_txt, badge_col = "运行中 · 放行", th["accent_soft"]
+                elif has_inst:
+                    dot_hex, dot_glow = th["slate"], False
+                    badge_txt, badge_col = "已安装 · 放行", th["text_muted"]
+                else:
+                    dot_hex, dot_glow = th["text_muted"], False
+                    badge_txt, badge_col = "未运行", th["text_muted"]
 
-        surface.draw_text(x1 + 22, y1 + 19, num, size=11, color=th["text_muted"], mono=True)
-        surface.draw_text(x1 + 46, y1 + 16, f"{zh_title} · {mod_name}",
-                          size=13, color=th["text_primary"], bold=True)
-        surface.draw_text(x1 + 22, y1 + 43, desc, size=11, color=th["text_muted"], mono=True, max_width=340)
+            if has_proc:
+                uniq = sorted({n for _, n in procs})
+                live_txt = f"运行进程: {', '.join(uniq[:2])}" + (f" +{len(uniq) - 2}" if len(uniq) > 2 else "")
+                if svcs:
+                    live_txt += f" · 服务 {len(svcs)}"
+                live_col = th["amber"] if is_on else th["accent_soft"]
+            elif has_inst:
+                items = svcs + drvs
+                live_txt = f"已安装组件: {', '.join(items[:3])}" + (f" +{len(items) - 3}" if len(items) > 3 else "")
+                if spec.is_freeze:
+                    live_txt += " · 磁盘驱动受保护"
+                live_col = th["text_muted"]
+            else:
+                live_txt = "本机未检测到运行实例" + (" · 磁盘驱动始终受保护" if spec.is_freeze else "")
+                live_col = th["text_muted"]
 
-        note = step_notes.get(mod_name) or ("等待触发" if enabled else "在「配置」页开启")
-        surface.draw_text(x1 + 22, y1 + 71, note, size=12, color=th["text_secondary"], max_width=406)
+        dot = engine.badge_dot(max(5, surface.s(5)), _rgb_tuple(dot_hex), glow=dot_glow)
+        surface.draw_image(dot, (surface.s(x1 + 20), surface.s(y1 + 23) - dot.height // 2))
+        surface.draw_text(
+            x1 + 35, y1 + 23, spec.title, size=13, color=th["text_primary"],
+            bold=True, anchor="w", max_width=240,
+        )
+        surface.draw_text(
+            x2 - 78, y1 + 23, badge_txt, size=11, color=badge_col,
+            bold=False, anchor="e", max_width=104,
+        )
 
-        dot = engine.badge_dot(max(5, surface.s(5)), _rgb_tuple(st_col), glow=(st in ("ok", "fail", "running")))
-        surface.draw_image(dot, (surface.s(x1 + 368), surface.s(y1 + 24) - dot.height // 2))
-        surface.draw_text(x1 + 383, y1 + 24, st_lbl, size=11, color=st_col, bold=False, anchor="w")
+        tbox = (x2 - 66, y1 + 11, x2 - 20, y1 + 35)
+        tgimg, tgpos = engine.glass_toggle(
+            backdrop, surface.sbox(tbox), theme=theme, mood=mood, on=is_on, hovered=is_hov,
+        )
+        surface.draw_image(tgimg, tgpos)
 
-    # Step 7: Report
-    rbox = (32, 504, 948, 612)
-    rimg, rpos = engine.glass_card(
-        backdrop, surface.sbox(rbox), radius=surface.s(18),
-        theme=theme, mood=mood, surface="elevated", blur=20, pad_out=surface.s(10),
+        surface.draw_text(x1 + 20, y1 + 44, spec.summary, size=11, color=th["text_secondary"], max_width=410)
+        surface.draw_text(x1 + 20, y1 + 65, live_txt, size=11, color=live_col, max_width=410)
+
+    # ---- 底部保护说明与刷新按钮 (y=576..614，去除手动处置防误触，由后台守护自动生效) ----
+    surface.draw_text(
+        34, 595,
+        "始终自动保护教学软件（EasiNote 希沃白板 / EasiUpdate）与磁盘引导驱动（SWAce / SWFreeze）",
+        size=11, color=th["text_muted"], anchor="w", max_width=770,
     )
-    surface.draw_image(rimg, rpos)
-    st7 = step_states.get("Report", "idle")
-    st7_map = {
-        "ok": ("已清零", th["emerald"]),
-        "fail": ("仍存在", th["coral"]),
-        "running": ("校验中", th["accent"]),
-        "idle": ("待校验", th["text_secondary"]),
-    }
-    lbl7, col7 = st7_map.get(st7, st7_map["idle"])
-    surface.draw_text(54, 523, "07", size=11, color=th["text_muted"], mono=True)
-    surface.draw_text(78, 520, "验证落盘 · Report", size=13, color=th["text_primary"], bold=True)
-    surface.draw_text(54, 548, f"报告路径: {state.get('report_file', 'last_report.txt')}",
-                      size=11, color=th["text_muted"], max_width=760)
-    rnote = step_notes.get("Report") or "流程末尾重新探测锁屏窗口数并记录本次结果"
-    surface.draw_text(54, 576, rnote, size=12, color=th["text_secondary"], max_width=868)
+    _pill_with_text(
+        surface, engine, backdrop, (834, 579, 948, 611), theme, mood,
+        "secondary", "重新扫描", th["text_primary"], font_size=12, bold=False,
+        hover_key="comp:scan", hovered=(hover == "comp:scan"), callback=cb.get("act:scan"), radius=16,
+    )
 
-    dot7 = engine.badge_dot(max(5, surface.s(5)), _rgb_tuple(col7), glow=(st7 in ("ok", "fail", "running")))
-    surface.draw_image(dot7, (surface.s(866), surface.s(528) - dot7.height // 2))
-    surface.draw_text(881, 528, lbl7, size=11, color=col7, bold=False, anchor="w")
+
+def _render_admin_modal(surface, engine, backdrop, th, theme, mood, hover, cb):
+    """非管理员权限运行时的液态玻璃模态提示弹窗（阻止穿透点击，支持一键提权重启）。"""
+    bw, bh = surface.s(LOGICAL_W), surface.s(LOGICAL_H)
+    surface.draw_image(engine.scrim(bw, bh, theme=theme), (0, 0))
+    surface.register_hit((0, 0, LOGICAL_W, LOGICAL_H), cursor="arrow")
+
+    mbox = (238, 186, 742, 454)
+    mimg, mpos = engine.glass_card(
+        backdrop, surface.sbox(mbox), radius=surface.s(22),
+        theme=theme, mood=mood, surface="elevated", blur=28, shadow=True, pad_out=surface.s(18),
+    )
+    surface.draw_image(mimg, mpos)
+
+    dot = engine.badge_dot(max(6, surface.s(7)), _rgb_tuple(th["amber"]), glow=True)
+    surface.draw_image(dot, (surface.s(270), surface.s(224) - dot.height // 2))
+    surface.draw_text(290, 224, "未以管理员身份启动", size=16, color=th["text_primary"], bold=True, anchor="w")
+
+    surface.draw_line(270, 252, 710, 252, th["divider"], 1)
+
+    surface.draw_text(270, 268, "当前为普通用户权限，部分核心能力受限：", size=12, color=th["text_primary"])
+    surface.draw_text(270, 294, "· 无法屏蔽希沃高权限全屏锁屏窗口（uiAccess）", size=12, color=th["text_secondary"], max_width=440)
+    surface.draw_text(270, 318, "· 无法卸载自保护驱动、停用服务或结束受保护进程", size=12, color=th["text_secondary"], max_width=440)
+    surface.draw_text(270, 342, "· 无法安装免 UAC 管理员自启或写入系统配置目录", size=12, color=th["text_secondary"], max_width=440)
+
+    _pill_with_text(
+        surface, engine, backdrop, (270, 388, 418, 426), theme, mood,
+        "secondary", "继续普通模式", th["text_secondary"], font_size=12, bold=False,
+        hover_key="modal:admin_dismiss", hovered=(hover == "modal:admin_dismiss"),
+        callback=cb.get("modal:admin_dismiss"), radius=19,
+    )
+    _pill_with_text(
+        surface, engine, backdrop, (432, 388, 710, 426), theme, mood,
+        "primary", "以管理员身份重新启动", "#FFFFFF", font_size=13, bold=True,
+        hover_key="modal:admin_elevate", hovered=(hover == "modal:admin_elevate"),
+        callback=cb.get("modal:admin_elevate"), radius=19,
+    )
 
 
 def _draw_toggle_row(surface, engine, backdrop, th, theme, mood, hover, x, y, w, key, title, desc, val, cb):
@@ -787,7 +916,7 @@ def _render_logs(surface, engine, backdrop, th, theme, mood, hover, state, cb):
         theme=theme, mood=mood, surface="well", blur=10, shadow=False,
     )
     surface.draw_image(fsimg, fspos)
-    filters = [("all", "全部"), ("warn", "告警"), ("module", "处置")]
+    filters = [("all", "全部"), ("warn", "告警"), ("module", "拦截")]
     fx = 48
     for fk, flbl in filters:
         hk = f"log_filter:{fk}"

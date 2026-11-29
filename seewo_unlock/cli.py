@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from . import (config, daemon, detect, elevate, log, paths, persist,
+from . import (components, config, daemon, detect, elevate, log, paths, persist,
                win32, __version__)
 
 
@@ -54,8 +54,33 @@ def _build_parser():
     return p
 
 
+def _prompt_non_admin_gui(argv: list[str]) -> str:
+    """非管理员启动图形界面时弹窗提示，并允许一键以管理员身份重启。
+
+    返回：
+      - "relaunched": 用户确认并成功发起 UAC 提权重启，当前进程应退出
+      - "continue":   用户选择继续普通权限（或提权再次被取消）
+    """
+    msg = (
+        "当前未以管理员身份启动 SeewoUnlock。\n\n"
+        "缺少管理员权限将导致部分核心功能受限：\n"
+        "• 无法屏蔽希沃高权限全屏锁屏窗口（uiAccess）\n"
+        "• 无法卸载自保护驱动、停用希沃服务或结束受保护进程\n"
+        "• 无法安装免 UAC 管理员开机自启或写入系统配置目录\n\n"
+        "是否立即以管理员身份重新启动？"
+    )
+    flags = win32.MB_YESNO | win32.MB_ICONWARNING | win32.MB_SETFOREGROUND | win32.MB_TOPMOST
+    rc = win32.message_box(msg, "SeewoUnlock - 权限提示", flags)
+    if rc == win32.IDYES:
+        relaunch_args = [a for a in argv if a not in ("--no-elevate", "--elevated")]
+        if elevate.relaunch_as_admin(relaunch_args):
+            return "relaunched"
+    return "continue"
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    win32.enable_dpi_awareness()
     win32.attach_console()
 
     args = _build_parser().parse_args(argv)
@@ -135,7 +160,7 @@ def main(argv=None):
         return 0 if ok else 1
 
     if args.boot_watch:
-        reason = daemon.run_boot_watch(cfg)
+        reason = daemon.run_boot_watch(cfg, auto_reload=True)
         _out(f"SYSTEM 守卫退出: {reason}")
         return 0
 
@@ -166,7 +191,7 @@ def main(argv=None):
         return 0 if all(v for v in results.values() if v is not None) else 1
 
     if args.watch:
-        reason = daemon.watch(cfg)
+        reason = daemon.watch(cfg, auto_reload=True)
         _out(f"守护退出: {reason}")
         return 0
 
@@ -176,7 +201,7 @@ def main(argv=None):
             tray.run(cfg)
             return 0
         _out("未安装 pystray/Pillow，退化为无托盘常驻。")
-        reason = daemon.watch(cfg)
+        reason = daemon.watch(cfg, auto_reload=True)
         _out(f"守护退出: {reason}")
         return 0
 
@@ -187,11 +212,17 @@ def main(argv=None):
                 daemon.signal_show_ui()
                 logger.info("检测到已有控制中心运行，已发送唤醒信号")
             return 0
+        admin_warned = False
+        if not win32.is_admin() and not args.minimized:
+            logger.warning("非管理员启动控制中心，弹出权限提示框")
+            if _prompt_non_admin_gui(argv) == "relaunched":
+                return 0
+            admin_warned = True
         from . import tray, ui
         if ui.available():
             use_tray = cfg.as_bool("TrayOnStart") and tray.available()
             if args.minimized and not use_tray:
-                reason = daemon.watch(cfg)
+                reason = daemon.watch(cfg, auto_reload=True)
                 _out(f"守护退出: {reason}")
                 return 0
             ui.run_app(
@@ -199,6 +230,7 @@ def main(argv=None):
                 start_watch=True,
                 start_hidden=args.minimized,
                 with_tray=use_tray,
+                admin_warned=admin_warned,
             )
             return 0
 
@@ -211,19 +243,23 @@ def main(argv=None):
         _out("配置 TrayOnStart=0，以无界面常驻模式运行。")
     else:
         _out("UI/托盘组件不可用，退化为无界面常驻模式。")
-    reason = daemon.watch(cfg)
+    reason = daemon.watch(cfg, auto_reload=True)
     _out(f"守护退出: {reason}")
     return 0
 
 
 def cmd_status(no_ui=False) -> int:
+    cfg = config.load()
     snap = detect.scan(deep=True)
     auto = persist.autostart_status()
     logon, boot = auto["logon"], auto["boot"]
     run_hklm, run_hkcu = auto["run_hklm"], auto["run_hkcu"]
+    enabled_names = [c.title for c in components.COMPONENTS if components.is_enabled(cfg, c.key)]
     lines = [
         f"SeewoUnlock v{__version__}",
         f"管理员: {'是' if snap.is_admin else '否（fltmc/服务操作需要管理员）'}",
+        f"运行模式: {cfg.as_mode()} | 屏蔽策略: {components.describe_scope(cfg)}",
+        "已选屏蔽组件: " + ("、".join(enabled_names) if enabled_names else "无"),
         f"数据目录: {paths.data_dir()}",
         f"配置: {paths.config_file()}",
         f"锁屏窗: {len(snap.lock_windows)}",

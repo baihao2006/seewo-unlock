@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """⑤ 还原卡（SWFreeze.sys）处理。
 
-逆向发现厂商自带开关：SeewoFreezeUI.exe 支持 /disableCover（DLL 串 "Disable SeewoFreezeUI"、
-"disableCover"）。还原卡机型上不做这一步，重启会把服务与计划任务一并回滚。
+逆向发现厂商自带开关（agent.md §6.4）：SeewoFreezeUI.exe 支持 /disableCover。
+还原卡机型上不做这一步，重启会把服务与计划任务一并回滚。
+仅在同时勾选「冰点还原组件」并开启「还原卡关闭覆盖 (FreezeReset=1)」时调用。
 """
 import os
 import re
 import winreg
 
-from .. import shell
+from .. import components, shell
 from ..paths import app_dir
 from .base import Module
 
@@ -66,8 +67,11 @@ class FreezeModule(Module):
     needs_admin = True
 
     def run(self, ctx):
-        if not ctx.cfg.as_bool("FreezeReset"):
-            ctx.note("未启用（配置 FreezeReset=0）")
+        if not components.should_handle_freeze(ctx.cfg):
+            if not components.is_enabled(ctx.cfg, "freeze"):
+                ctx.mark_bypassed("未勾选「冰点还原组件」，跳过")
+            else:
+                ctx.mark_bypassed("未启用还原卡覆盖关闭（FreezeReset=0），跳过")
             return True
 
         exe = find_freeze_ui()

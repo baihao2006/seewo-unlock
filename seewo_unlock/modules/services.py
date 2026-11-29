@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""② 停 + 禁用希沃服务，并清掉 SCM 的失败自动重启（sc failure）。
+"""② 停 + 禁用已勾选组件对应的希沃服务，并清掉 SCM 的失败自动重启（sc failure）。
 
-对应逆向结论：SeewoCore\\install.bat 里
-    sc failure SeewoCoreService reset= 300 actions= restart/30000/restart/60000/restart/3600000
-以及 ota_install.bat 的 /guardInterval=20 —— 不清它，进程杀了会被拉回来。
+对应逆向结论（agent.md §3.2 / §3.3）：
+  - SeewoCoreService 配有 sc failure 30s/60s/1h 自动重启 + /guardInterval=20 看门狗；
+  - 始终排除教学软件（EasiNote 等）与高危磁盘引导驱动（SWAce / SWBrook / SWFreeze）。
 """
+from .. import components
 from .base import Module
 
-# 磁盘/文件系统相关驱动，只有显式打开 DisableKernelDrivers 才动
-RISKY_DRIVERS = ("swace", "swbrook", "swfreeze", "swfrz")
+# 磁盘/文件系统相关驱动：绝不直接 sc disable 防止蓝屏或破坏卷
+RISKY_DRIVERS = components.RISKY_DRIVERS
 
 
 class ServicesModule(Module):
@@ -17,20 +18,16 @@ class ServicesModule(Module):
 
     def run(self, ctx):
         if not ctx.cfg.as_bool("DisableServices"):
-            ctx.note("配置关闭，跳过")
+            ctx.mark_bypassed("配置关闭（DisableServices=0），跳过")
             return True
 
-        targets = [
-            (svc, False) for svc in ctx.snap.services
-            if not any(k in svc.lower() for k in RISKY_DRIVERS)
-        ]
-        if ctx.cfg.as_bool("DisableKernelDrivers"):
-            for d in ctx.snap.drivers:
-                if not any(k in d.lower() for k in RISKY_DRIVERS):
-                    targets.append((d, True))
+        if not components.step_is_active(ctx.cfg, self.name):
+            ctx.mark_bypassed("未勾选服务类屏蔽组件，跳过")
+            return True
 
+        targets = components.target_services_and_drivers(ctx.cfg, ctx.snap)
         if not targets:
-            ctx.note("没有发现希沃服务")
+            ctx.note("所选组件未发现可停用的希沃服务")
             return True
 
         all_ok = True

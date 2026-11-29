@@ -10,15 +10,20 @@ class Context:
         self.dry_run = dry_run
         self.force = force
         self.notes = []
+        self.bypassed_modules: set[str] = set()
 
     def note(self, msg):
         self.notes.append(msg)
         log.get().info("[%s] %s", self.module_name, msg)
 
+    def mark_bypassed(self, reason: str):
+        self.bypassed_modules.add(self.module_name)
+        self.note(reason)
+
     module_name = "?"
 
-    def refresh(self):
-        self.snap = detect.scan(deep=True)
+    def refresh(self, deep: bool = True):
+        self.snap = detect.scan(deep=deep)
         return self.snap
 
 

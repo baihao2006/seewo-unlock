@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""③ 结束希沃进程。三级降级：
+"""③ 结束已勾选组件对应的希沃进程。三级降级（agent.md §6.1 / §9.2）：
 
     ① OpenProcess(0x1FFFFF) —— 逆向发现驱动 PreOp 对 PROCESS_ALL_ACCESS 有放行分支
     ② OpenProcess(PROCESS_TERMINATE)
@@ -8,7 +8,7 @@
 import ctypes
 import time
 
-from .. import detect, win32
+from .. import components, win32
 from .base import Module
 
 
@@ -18,19 +18,21 @@ class ProcessesModule(Module):
 
     def run(self, ctx):
         if not ctx.cfg.as_bool("KillSeewoProcesses"):
-            ctx.note("配置关闭，跳过")
+            ctx.mark_bypassed("配置关闭（KillSeewoProcesses=0），跳过")
+            return True
+
+        want_names = components.enabled_process_names(ctx.cfg)
+        if not want_names:
+            ctx.mark_bypassed("未勾选进程类屏蔽组件，跳过")
             return True
 
         if ctx.dry_run:
-            targets = list(ctx.snap.seewo_procs)
+            targets = components.target_processes(ctx.cfg, ctx.snap.seewo_procs)
         else:
-            targets = [
-                (pid, name) for pid, name in win32.list_processes()
-                if name.lower() in detect.PROCESS_NAMES
-            ]
+            targets = components.target_processes(ctx.cfg, win32.list_processes())
 
         if not targets:
-            ctx.note("没有希沃进程在跑")
+            ctx.note("所选组件当前无运行进程")
             return True
 
         # 先杀看门狗与核心服务，最后杀助手进程，防止拉起链重试

@@ -1,30 +1,25 @@
 # -*- coding: utf-8 -*-
 """状态探测：锁屏窗 / 希沃进程 / minifilter / 服务 / 驱动。
 
-判据来自逆向结论（见仓库上层 analysis/REPORT.md）：
+判据来自逆向结论（agent.md §5.6 / §9.1）：
   锁屏窗 = SeewoServiceAssistant.exe 里的 Electron BrowserWindow
            类名 Chrome_WidgetWin_1、标题空串、WS_EX_TOOLWINDOW/TOPMOST、逐显示器铺满
 """
 import winreg
 
-from . import shell, win32
+from . import components, shell, win32
 
-# 希沃自家进程
-PROCESS_NAMES = {
-    "seewocore.exe", "seewoability.exe", "seewoserviceassistant.exe",
-    "seewofreezeui.exe", "seewofreezeupdateassist.exe", "seewoproxylayerservice.exe",
-    "otatool.exe", "driverservice.exe", "seewohugolauncher.exe",
-}
+# 希沃自家进程（统一来自 components 目录，保证探测与屏蔽严格一致）
+PROCESS_NAMES = set(components.ALL_PROCESS_NAMES)
 
 # 自我保护 minifilter（ObRegisterCallbacks 剥 PROCESS_TERMINATE 的就是它）
 FILTER_HINTS = ("seewo", "kelitelady", "swfreeze", "swfrz")
 
-# 服务名 / ImagePath 关键字（管理代理 + 自保护驱动）
-SERVICE_HINTS = ("seewo", "kelitelady", "swfreeze", "swfrz", "zorowall", "swzoro", "swace", "swbrook")
+# 服务名 / ImagePath 关键字（管理代理 + 自保护驱动 + 网络流控）
+SERVICE_HINTS = ("seewo", "kelitelady", "swfreeze", "swfrz", "zorowall", "swzoro", "swace", "swbrook", "proxylayer")
 
 # 明确不动的：希沃白板 / EasiNote 等教学软件，以及自身服务名
-SERVICE_EXCLUDE = ("easinote", "easiupdate", "easiagent", "easibrowser", "easilive",
-                   "easiclass", "seewonote", "seewoboard", "seewoguardian", "seewounlock")
+SERVICE_EXCLUDE = components.SERVICE_EXCLUDE
 
 
 class LockWindow:
@@ -47,7 +42,7 @@ class LockWindow:
 
 
 class Snapshot:
-    __slots__ = ("lock_windows", "seewo_procs", "filters", "services", "drivers", "is_admin")
+    __slots__ = ("lock_windows", "seewo_procs", "filters", "services", "drivers", "service_images", "is_admin")
 
     def __init__(self):
         self.lock_windows = []
@@ -55,6 +50,7 @@ class Snapshot:
         self.filters = []
         self.services = []
         self.drivers = []
+        self.service_images = {}   # {service_or_driver_name: ImagePath}
         self.is_admin = win32.is_admin()
 
     @property
@@ -150,6 +146,7 @@ def _scan_services(snap):
             # 无 Type 值（如 SWAce 参数占位键）并非有效 SCM 服务或驱动，直接忽略
             if stype == 0:
                 continue
+            snap.service_images[name] = image
             is_driver = bool(stype & 0x0F)
             (snap.drivers if is_driver else snap.services).append(name)
     finally:

@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-from . import daemon, detect, log, paths, persist, win32
+from . import components, config, daemon, detect, log, paths, persist, win32
 
 
 def available() -> bool:
@@ -35,11 +35,13 @@ def _image(status=None):
 
 
 def status_text() -> str:
+    cfg = config.load()
     snap = detect.scan(deep=True)
     auto = persist.autostart_status()
     logon, boot = auto["logon"], auto["boot"]
     lines = [
         f"管理员: {'是' if snap.is_admin else '否'}",
+        f"模式: {cfg.as_mode()} | 策略: {components.describe_scope(cfg)}",
         f"锁屏窗: {len(snap.lock_windows)}",
     ]
     lines += ["  " + w.describe() for w in snap.lock_windows]
@@ -60,10 +62,9 @@ def _bg(fn):
 class TrayController:
     """与 Liquid Glass 主窗口同步联动的非阻塞托盘控制器。"""
 
-    def __init__(self, cfg, on_open=None, on_fix=None, on_quit=None):
+    def __init__(self, cfg, on_open=None, on_quit=None):
         self.cfg = cfg
         self.on_open = on_open
-        self.on_fix = on_fix
         self.on_quit = on_quit
         self.icon = None
         self.running = False
@@ -78,12 +79,6 @@ class TrayController:
         def do_open(_icon, _item):
             if self.on_open:
                 self.on_open()
-
-        def do_fix(_icon, _item):
-            if self.on_fix:
-                self.on_fix()
-            else:
-                _bg(lambda: daemon.run_once(self.cfg, dry_run=False, force=True))
 
         def do_status(_icon, _item):
             _bg(lambda: win32.message_box(status_text(), "SeewoUnlock 状态"))
@@ -116,7 +111,6 @@ class TrayController:
 
         menu = Menu(
             MenuItem("打开控制台", do_open, default=True),
-            MenuItem("立即处置", do_fix),
             MenuItem("查看状态", do_status),
             Menu.SEPARATOR,
             MenuItem("安装开机自启", do_install),
@@ -181,12 +175,6 @@ def run(cfg):
     def do_status(_icon, _item):
         _bg(lambda: win32.message_box(status_text(), "SeewoUnlock 状态"))
 
-    def do_fix(_icon, _item):
-        def _job():
-            _results, text = daemon.run_once(cfg, dry_run=False, force=True)
-            win32.message_box(text or "没有需要处理的对象", "立即处置结果")
-        _bg(_job)
-
     def do_install(_icon, _item):
         def _job():
             exe = persist.copy_self()
@@ -213,7 +201,6 @@ def run(cfg):
 
     menu = Menu(
         MenuItem("状态", do_status, default=True),
-        MenuItem("立即处置", do_fix),
         Menu.SEPARATOR,
         MenuItem("安装开机自启", do_install),
         MenuItem("移除开机自启", do_uninstall),
@@ -226,7 +213,7 @@ def run(cfg):
     t = threading.Thread(
         target=daemon.watch,
         args=(cfg,),
-        kwargs={"stop_event": stop_event},
+        kwargs={"stop_event": stop_event, "auto_reload": True},
         daemon=True,
         name="watch",
     )

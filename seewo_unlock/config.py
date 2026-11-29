@@ -2,24 +2,27 @@
 """配置：简单的 key=value 文件（不引 yaml/json 依赖，兼容 UTF-8 BOM 与记事本 ANSI 编辑）。"""
 import os
 
-from . import paths
+from . import components, paths
 
 DEFAULTS = {
-    # Preemptive = 默认主动守护（希沃进程/过滤器一出现就压制）；OnDemand = 仅在检测到锁屏窗时动手
+    # Preemptive = 默认主动守护（命中已勾选组件即自动压制）；OnDemand = 仅在检测到锁屏窗时动手
     "Mode": "Preemptive",
     "PollSeconds": 3,
-    "UnloadFilters": 1,          # 卸载 SeewoKeLiteLady（解除 Ob 剥权）——关键步骤
-    "DisableServices": 1,        # 停 + 禁用希沃服务
+    "PollWhenPreemptive": 3,
+    # ---- 用户可自由选择的希沃屏蔽组件（默认仅屏蔽全屏锁屏窗口） ----
+    **components.COMPONENT_DEFAULTS,
+    # ---- 底层处置手段与进阶选项 ----
+    "UnloadFilters": 1,          # 卸载 SeewoKeLiteLady（勾选自保护或受保护组件时生效）
+    "DisableServices": 1,        # 停 + 禁用已勾选组件对应的希沃服务
     "ClearServiceRecovery": 1,   # 清 sc failure 自动重启
-    "KillSeewoProcesses": 1,     # 结束希沃进程
-    "WindowFallback": 1,         # 进程杀不掉时把窗口挪出屏幕
-    "FreezeReset": 0,            # 调 SeewoFreezeUI /disableCover（还原卡机型）
-    "DisableKernelDrivers": 0,   # 连 SWAce/SWFreeze 等磁盘类驱动也停（有风险）
+    "KillSeewoProcesses": 1,     # 结束已勾选组件对应的希沃进程
+    "WindowFallback": 1,         # 移出全屏锁屏窗口至屏幕外 (-32000, -32000)
+    "FreezeReset": 0,            # 勾选冰点还原组件时，额外调用 SeewoFreezeUI /disableCover
+    "DisableKernelDrivers": 0,   # 同时禁用已勾选组件的非磁盘类内核驱动（始终跳过 SWAce/SWBrook/SWFreeze）
     "IpcUnlock": 0,              # 有 CDP 调试口时走 stopScreenLock IPC 解锁
     "TrayOnStart": 1,            # 双击启动时显示托盘
     "LogMaxKB": 2048,
     "WindowRecheckMs": 800,
-    "PollWhenPreemptive": 3,
     "Theme": "dark",             # Liquid Glass 主题: dark / light
     "WindowOpacity": 96,         # 窗口不透明度 (84..100)
 }
@@ -103,15 +106,35 @@ def load() -> Config:
     return cfg
 
 
-def save(cfg: Config):
+def reload_if_changed(cfg: Config, last_mtime: float) -> tuple[bool, float]:
+    """若磁盘上的 config.ini 已被更新，则原地热更新 cfg 并返回 (changed, new_mtime)。"""
+    path = paths.config_file()
+    try:
+        if not os.path.isfile(path):
+            return False, last_mtime
+        mt = os.path.getmtime(path)
+        if mt == last_mtime:
+            return False, last_mtime
+        fresh = load()
+        changed = any(cfg.get(k) != fresh.get(k) for k in DEFAULTS)
+        for k in DEFAULTS:
+            cfg[k] = fresh[k]
+        return changed, mt
+    except Exception:
+        return False, last_mtime
+
+
+def save(cfg: Config) -> bool:
     lines = [
-        "# SeewoUnlock 配置（命令行修改后需重启；UI 内保存即时生效）",
-        "# Mode: Preemptive=主动守护（默认，发现希沃即压制） | OnDemand=按需触发（仅检测到锁屏才动手）",
+        "# SeewoUnlock 配置（UI 内修改组件即时生效；命令行修改后由守护热加载或重启生效）",
+        "# Mode: Preemptive=主动守护（默认，命中已勾选组件即压制） | OnDemand=按需触发（仅检测到锁屏才动手）",
+        "# Block*: 1=屏蔽该希沃组件，0=放行（默认仅 BlockLockScreen=1，其余由用户按需勾选）",
     ]
     for k in DEFAULTS:
         lines.append(f"{k}={cfg.get(k, DEFAULTS[k])}")
     try:
         with open(paths.config_file(), "w", encoding="utf-8-sig") as f:
             f.write("\n".join(lines) + "\n")
+        return True
     except Exception:
-        pass
+        return False

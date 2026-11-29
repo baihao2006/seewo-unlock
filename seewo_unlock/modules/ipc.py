@@ -17,6 +17,7 @@ import struct
 import urllib.parse
 import urllib.request
 
+from .. import components
 from .base import Module
 
 STOP_LOCK_JS = (
@@ -172,8 +173,8 @@ class IpcModule(Module):
     needs_admin = False
 
     def run(self, ctx):
-        if not ctx.cfg.as_bool("IpcUnlock"):
-            ctx.note("未启用（配置 IpcUnlock=0）")
+        if not components.should_handle_ipc(ctx.cfg, force=ctx.force):
+            ctx.mark_bypassed("未启用 CDP IPC 解锁（IpcUnlock=0），跳过")
             return True
         if ctx.dry_run:
             ctx.note(f"[dry-run] 尝试 CDP 解锁，候选端口 {discover_ports()}")

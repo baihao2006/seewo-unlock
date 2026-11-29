@@ -6,10 +6,10 @@ import queue
 import threading
 import webbrowser
 
-from .. import (AUTHOR_URL, REPO_URL, config, daemon, detect, elevate, fixer,
+from .. import (AUTHOR_URL, REPO_URL, components, config, daemon, detect, elevate,
                 log, paths, persist, win32, __version__)
 from .glass import GlassEngine, THEMES
-from .renderer import PIPELINE_META, filter_log_entries, render_ui
+from .renderer import filter_log_entries, render_ui
 from .widgets import LOGICAL_H, LOGICAL_W, TkCanvasSurface
 
 
@@ -26,7 +26,7 @@ class SeewoGlassApp:
     """无边框 Liquid Glass 桌面控制台（支持拖动、托盘联动、后台守护与实时日志）。"""
 
     def __init__(self, cfg, start_watch: bool = True, start_hidden: bool = False,
-                 with_tray: bool = True):
+                 with_tray: bool = True, admin_warned: bool = True):
         win32.enable_dpi_awareness()
         import tkinter as tk
 
@@ -70,10 +70,11 @@ class SeewoGlassApp:
 
         self.tab = "overview"
         self.hover = None
-        self.busy = False
         self.log_filter = "all"
         self.log_offset = 0
         self.toast = None
+        self._admin_warned = bool(admin_warned)
+        self.admin_modal_open = False
         self._toast_after = None
         self._redraw_after = None
         self._drain_after = None
@@ -94,8 +95,6 @@ class SeewoGlassApp:
         self.external_guard = False
         self.last_action_time = "暂无"
         self.last_action_summary = "待命"
-        self.step_states = {m[0]: "idle" for m in PIPELINE_META}
-        self.step_notes = {}
 
         self._watch_stop = threading.Event()
         self._watch_thread = None
@@ -160,17 +159,21 @@ class SeewoGlassApp:
 
     def _build_callbacks(self) -> dict:
         cb = {}
-        for tab_key in ("overview", "pipeline", "settings", "logs"):
+        for tab_key in ("overview", "components", "settings", "logs"):
             cb[f"tab:{tab_key}"] = (lambda k=tab_key: self._switch_tab(k))
+
+        for spec in components.COMPONENTS:
+            cb[f"comp_toggle:{spec.key}"] = (lambda k=spec.key: self._toggle_component(k))
+        for pid, _lbl, _keys in components.PRESETS:
+            cb[f"comp_preset:{pid}"] = (lambda p=pid: self._apply_component_preset(p))
 
         cb["win:min"] = self._minimize
         cb["win:tray"] = self.hide_to_tray
         cb["win:close"] = self._on_close_btn
         cb["act:theme"] = self._toggle_theme
         cb["act:elevate"] = self._request_elevate
-        cb["act:fix"] = lambda: self._run_chain_async(dry_run=False, force=True, ipc=False)
-        cb["act:dry"] = lambda: self._run_chain_async(dry_run=True, force=True, ipc=False)
-        cb["act:ipc"] = lambda: self._run_chain_async(dry_run=False, force=True, ipc=True)
+        cb["modal:admin_dismiss"] = self._dismiss_admin_modal
+        cb["modal:admin_elevate"] = self._request_elevate
         cb["act:scan"] = self._trigger_deep_scan
         cb["act:toggle_guard"] = self._toggle_guard
         cb["act:toggle_autostart"] = self._toggle_autostart
@@ -287,6 +290,13 @@ class SeewoGlassApp:
         if self._hwnd:
             win32.restore_window(self._hwnd)
         self.root.lift()
+        if not win32.is_admin() and not self._admin_warned:
+            self._admin_warned = True
+            self.admin_modal_open = True
+        self.redraw()
+
+    def _dismiss_admin_modal(self):
+        self.admin_modal_open = False
         self.redraw()
 
     def hide_to_tray(self):
@@ -346,6 +356,35 @@ class SeewoGlassApp:
         self.toast = None
         self._schedule_redraw()
 
+    def _toggle_component(self, comp_key: str):
+        spec = components.COMPONENT_BY_KEY.get(comp_key)
+        if spec is None:
+            return
+        cur = self.cfg.as_bool(spec.cfg_key)
+        nxt = 0 if cur else 1
+        self.cfg[spec.cfg_key] = nxt
+        self.draft_cfg[spec.cfg_key] = nxt
+        saved = config.save(self.cfg)
+        self.redraw()
+        if not saved:
+            self.show_toast("仅本次生效（写入配置文件需要管理员权限）")
+        elif nxt:
+            extra = "（自动联动卸载自保护）" if (spec.protected and not components.is_enabled(self.cfg, "self_defense")) else ""
+            self.show_toast(f"已启用屏蔽：{spec.title}{extra}")
+        else:
+            self.show_toast(f"已放行：{spec.title}")
+
+    def _apply_component_preset(self, preset_id: str):
+        if not components.apply_preset(self.cfg, preset_id):
+            return
+        components.apply_preset(self.draft_cfg, preset_id)
+        saved = config.save(self.cfg)
+        self.redraw()
+        if not saved:
+            self.show_toast("策略仅本次生效（写入配置文件需要管理员权限）")
+        else:
+            self.show_toast(f"已切换策略：{components.describe_scope(self.cfg)}")
+
     # ---- Settings Actions ----
     def _toggle_theme(self):
         cur = self._theme_name()
@@ -390,8 +429,8 @@ class SeewoGlassApp:
     def _save_cfg(self):
         for k in config.DEFAULTS:
             self.cfg[k] = self.draft_cfg.get(k, config.DEFAULTS[k])
-        config.save(self.cfg)
-        self.cfg_dirty = False
+        saved = config.save(self.cfg)
+        self.cfg_dirty = not saved
         # 托盘开关即时热生效
         want_tray = self.cfg.as_bool("TrayOnStart")
         if want_tray and (self._tray is None or not self._tray.running):
@@ -406,7 +445,7 @@ class SeewoGlassApp:
             self._with_tray = False
         self._apply_window_style()
         self.redraw()
-        self.show_toast("配置已保存")
+        self.show_toast("配置已保存" if saved else "写入配置失败（请以管理员身份运行）")
 
     def _reset_cfg(self):
         self.draft_cfg = config.Config(config.DEFAULTS)
@@ -512,7 +551,6 @@ class SeewoGlassApp:
             self._tray = tray.TrayController(
                 self.cfg,
                 on_open=lambda: self.events.put(("show", None)),
-                on_fix=lambda: self.events.put(("trigger_fix", None)),
                 on_quit=lambda: self.events.put(("quit", None)),
             )
             self._tray.start()
@@ -544,34 +582,6 @@ class SeewoGlassApp:
             return
         self._trigger_deep_scan(include_tasks=False)
         self._periodic_after = self.root.after(15000, self._periodic_status_refresh)
-
-    def _run_chain_async(self, dry_run: bool = False, force: bool = True, ipc: bool = False):
-        if self.busy:
-            self.show_toast("正在执行处置，请稍候")
-            return
-        self.busy = True
-        self.step_states = {m[0]: "idle" for m in PIPELINE_META}
-        self.step_notes = {}
-        self.redraw()
-
-        run_cfg = config.Config(self.cfg)
-        if ipc:
-            run_cfg["IpcUnlock"] = 1
-
-        def _on_step(name, state_name, notes):
-            self.events.put(("step", (name, state_name, notes)))
-
-        def _job():
-            try:
-                results, _text, ctx, snap = daemon.run_once_detailed(
-                    run_cfg, dry_run=dry_run, force=force, on_step=_on_step,
-                )
-                self.events.put(("manual_done", (results, ctx, snap, dry_run)))
-            except Exception as e:  # noqa: BLE001
-                log.get().exception("处置链执行异常")
-                self.events.put(("manual_error", str(e)))
-
-        threading.Thread(target=_job, daemon=True, name="ui-chain").start()
 
     def _autostart_any(self) -> bool:
         return bool(self.task_boot or self.task_logon or self.run_hklm or self.run_hkcu)
@@ -715,39 +725,14 @@ class SeewoGlassApp:
                         self._start_watch()
                     self._sync_tray_status()
                     dirty = True
-            elif kind == "step":
-                name, st, notes = payload
-                self.step_states[name] = st
-                if notes:
-                    self.step_notes[name] = notes[-1]
-                dirty = True
-            elif kind == "manual_done":
-                results, _ctx, snap, dry_run = payload
-                self.busy = False
-                self.last_snap = snap
-                self.last_action_time = datetime.datetime.now().strftime("%H:%M:%S")
-                if results:
-                    ok_cnt = sum(1 for v in results.values() if v is True)
-                    self.last_action_summary = f"{'模拟 ' if dry_run else ''}完成 {ok_cnt}/{len(results)}"
-                self.show_toast("模拟运行完成（未修改系统）" if dry_run else "处置执行完成")
-                self._sync_tray_status()
-                dirty = True
-            elif kind == "manual_error":
-                self.busy = False
-                self.last_action_time = datetime.datetime.now().strftime("%H:%M:%S")
-                self.last_action_summary = "执行异常"
-                self.show_toast(f"执行异常: {payload}")
-                self._sync_tray_status()
-                dirty = True
             elif kind == "disposal_done":
                 results, ctx = payload
                 self.last_action_time = datetime.datetime.now().strftime("%H:%M:%S")
-                ok_cnt = sum(1 for v in results.values() if v is True)
-                self.last_action_summary = f"自动处置 {ok_cnt}/{len(results)}"
+                executed = [v for v in results.values() if v is not None]
+                ok_cnt = sum(1 for v in executed if v is True)
+                self.last_action_summary = f"已拦截 {ok_cnt}/{len(executed)}" if executed else "已跳过"
                 if ctx is not None and ctx.snap is not None:
                     self.last_snap = ctx.snap
-                for mod_name, val in results.items():
-                    self.step_states[mod_name] = "skip" if val is None else ("ok" if val else "fail")
                 self._sync_tray_status()
                 dirty = True
             elif kind == "watch_exit":
@@ -769,8 +754,6 @@ class SeewoGlassApp:
                 dirty = True
             elif kind == "show":
                 self.show_window()
-            elif kind == "trigger_fix":
-                self._run_chain_async(dry_run=False, force=True, ipc=False)
             elif kind == "quit":
                 self.quit_app()
                 return
@@ -798,9 +781,7 @@ class SeewoGlassApp:
     def _sync_tray_status(self):
         if self._tray is None:
             return
-        if self.busy:
-            self._tray.set_status("working")
-        elif self.last_snap.has_lock:
+        if self.last_snap.has_lock:
             self._tray.set_status("alert")
         else:
             self._tray.set_status("safe")
@@ -824,24 +805,32 @@ class SeewoGlassApp:
         elif self.external_guard:
             guard_state = "external"
 
-        if self.busy:
-            mood = "working"
-        elif snap.has_lock:
+        if snap.has_lock:
             mood = "alert"
         else:
             mood = "calm"
 
         proc_names = [n for _, n in snap.seewo_procs]
-        proc_detail = ", ".join(proc_names[:3]) if proc_names else "无运行进程"
-        if len(proc_names) > 3:
-            proc_detail += f" +{len(proc_names) - 3}"
+        targeted_procs = components.target_processes(self.cfg, snap.seewo_procs)
+        if not proc_names:
+            proc_detail = "无运行进程"
+        elif not targeted_procs:
+            uniq = sorted(set(proc_names))
+            proc_detail = f"{uniq[0]} 等 {len(proc_names)} 个 · 已放行" if len(proc_names) > 1 else f"{uniq[0]} · 已放行"
+        else:
+            t_uniq = sorted({n for _, n in targeted_procs})
+            proc_detail = f"待屏蔽 {len(targeted_procs)} 个 ({t_uniq[0]})"
 
         if snap.filters:
-            filter_detail = ", ".join(snap.filters)
-        elif snap.is_admin:
-            filter_detail = "SeewoKeLiteLady 未加载"
+            will_unload, _ = components.target_filters(self.cfg, snap.filters, snap=snap, force=False)
+            flt_tag = "将卸载" if will_unload else "已放行"
+            filter_detail = f"{', '.join(snap.filters)} · {flt_tag}"
         else:
-            filter_detail = "需管理员权限查询"
+            will_unload = []
+            if snap.is_admin:
+                filter_detail = "SeewoKeLiteLady 未加载"
+            else:
+                filter_detail = "需管理员权限查询"
 
         lock_detail = (
             f"{snap.lock_windows[0].proc or '未知进程'} ({len(snap.lock_windows)})"
@@ -861,8 +850,8 @@ class SeewoGlassApp:
             "hover": self.hover,
             "version": f"v{__version__}",
             "guard_state": guard_state,
-            "busy": self.busy,
             "is_admin": snap.is_admin,
+            "admin_modal": self.admin_modal_open,
             "mode": self.cfg.as_mode(),
             "poll_seconds": (
                 self.cfg.as_int("PollWhenPreemptive")
@@ -878,14 +867,16 @@ class SeewoGlassApp:
             "lock_count": len(snap.lock_windows),
             "lock_detail": lock_detail,
             "proc_count": len(snap.seewo_procs),
+            "proc_targeted": len(targeted_procs),
             "proc_detail": proc_detail,
             "filter_count": len(snap.filters),
+            "filter_targeted": len(will_unload),
             "filter_detail": filter_detail,
             "service_count": len(snap.services),
             "driver_count": len(snap.drivers),
             "svc_detail": svc_detail,
-            "step_states": dict(self.step_states),
-            "step_notes": dict(self.step_notes),
+            "scope_text": components.describe_scope(self.cfg),
+            "comp_runtime": components.component_runtime_map(snap),
             "cfg": dict(self.cfg),
             "draft_cfg": dict(self.draft_cfg),
             "cfg_dirty": self.cfg_dirty,
@@ -910,8 +901,10 @@ class SeewoGlassApp:
         self.root.mainloop()
 
 
-def run_app(cfg, start_watch: bool = True, start_hidden: bool = False, with_tray: bool = True):
+def run_app(cfg, start_watch: bool = True, start_hidden: bool = False,
+            with_tray: bool = True, admin_warned: bool = False):
     app = SeewoGlassApp(
-        cfg, start_watch=start_watch, start_hidden=start_hidden, with_tray=with_tray,
+        cfg, start_watch=start_watch, start_hidden=start_hidden,
+        with_tray=with_tray, admin_warned=admin_warned,
     )
     app.run()

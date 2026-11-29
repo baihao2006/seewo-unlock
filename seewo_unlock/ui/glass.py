@@ -160,6 +160,17 @@ class GlassEngine:
     def clear_cache(self):
         self._cache.clear()
 
+    def scrim(self, width: int, height: int, theme: str = "dark") -> Image.Image:
+        """半透明模态遮罩层（缓存复用，避免悬停重绘重复分配 PhotoImage）。"""
+        key = ("scrim", width, height, theme)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
+        rgba = (4, 8, 16, 152) if theme == "dark" else (15, 23, 42, 76)
+        img = Image.new("RGBA", (max(1, width), max(1, height)), rgba)
+        self._put_cache(key, img)
+        return img
+
     def render_backdrop(self, width: int, height: int, theme: str = "dark", mood: str = "calm") -> Image.Image:
         key = ("backdrop", width, height, theme, mood)
         if key in self._cache:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SeewoUnlock v2.2.0 核心逻辑、Bug 回归与 Liquid Glass UI 冒烟测试。"""
+"""SeewoUnlock v2.3.0 核心逻辑、组件选择策略、Bug 回归与 Liquid Glass UI 冒烟测试。"""
 import base64
 import ctypes
 import json
@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest import mock
 
-from seewo_unlock import cli, config, daemon, detect, elevate, paths, shell, win32
+from seewo_unlock import cli, components, config, daemon, detect, elevate, fixer, paths, shell, win32
 from seewo_unlock.modules.base import Context
 from seewo_unlock.modules.freeze import _extract_exe_path
 from seewo_unlock.modules.ipc import MiniWS, unlock_via_cdp
@@ -21,6 +21,12 @@ from seewo_unlock.modules.windows import WindowsModule
 
 
 class CoreRegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # 先初始化默认日志处理器，避免单测临时目录被 RotatingFileHandler 持久化句柄占用
+        from seewo_unlock import log as log_mod
+        log_mod.get()
+
     def test_paths_source_dir(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.assertEqual(os.path.normcase(paths.app_dir()), os.path.normcase(root))
@@ -133,6 +139,8 @@ class CoreRegressionTests(unittest.TestCase):
         snap.services = ["SeewoCoreService", "SWAce"]
         snap.drivers = ["SeewoKeLiteLady"]
         cfg = config.Config(config.DEFAULTS)
+        cfg["BlockCore"] = 1
+        cfg["BlockSelfDefense"] = 1
         cfg["DisableKernelDrivers"] = 1
         ctx = Context(cfg, snap)
 
@@ -156,7 +164,9 @@ class CoreRegressionTests(unittest.TestCase):
 
         snap2 = detect.Snapshot()
         snap2.services = ["SeewoCoreService"]
-        ctx2 = Context(config.Config(config.DEFAULTS), snap2)
+        cfg2 = config.Config(config.DEFAULTS)
+        cfg2["BlockCore"] = 1
+        ctx2 = Context(cfg2, snap2)
         with mock.patch.object(shell, "sc", side_effect=fake_sc_1052):
             self.assertTrue(ServicesModule().run(ctx2))
 
@@ -248,9 +258,13 @@ class CoreRegressionTests(unittest.TestCase):
             ):
                 app = ui.SeewoGlassApp(cfg, start_watch=False, start_hidden=True, with_tray=False)
                 try:
-                    for tab_key in ("overview", "pipeline", "settings", "logs"):
+                    for tab_key in ("overview", "components", "settings", "logs"):
                         app._switch_tab(tab_key)
                         app.root.update()
+                    self.assertNotIn("tab:pipeline", app._callbacks)
+                    self.assertNotIn("act:fix", app._callbacks)
+                    self.assertNotIn("act:dry", app._callbacks)
+                    self.assertNotIn("act:ipc", app._callbacks)
                     app._toggle_theme()
                     app.root.update()
                     app._switch_tab("overview")
@@ -531,6 +545,7 @@ class CoreRegressionTests(unittest.TestCase):
         from seewo_unlock.modules.filter_guard import FilterGuardModule
 
         cfg = config.Config(config.DEFAULTS)
+        cfg["BlockSelfDefense"] = 1
         snap = detect.Snapshot()
         snap.filters = ["SeewoKeLiteLady"]
         ctx = Context(cfg, snap, dry_run=False)
@@ -579,6 +594,283 @@ class CoreRegressionTests(unittest.TestCase):
                 rc = cli.main(["--ui", "--no-elevate"])
                 self.assertEqual(rc, 0)
                 self.assertTrue(os.path.exists(sf))
+
+    def test_default_only_blocks_lockscreen_without_killing_seewo(self):
+        cfg = config.Config(config.DEFAULTS)
+        self.assertEqual(components.enabled_keys(cfg), {"lockscreen"})
+        self.assertEqual(components.active_preset(cfg), "lockscreen_only")
+
+        # 希沃全套后台在跑但没有锁屏窗：默认策略绝不触发处置
+        snap_idle = detect.Snapshot()
+        snap_idle.seewo_procs = [
+            (100, "SeewoCore.exe"),
+            (101, "SeewoAbility.exe"),
+            (102, "SeewoServiceAssistant.exe"),
+            (103, "SeewoFreezeUpdateAssist.exe"),
+        ]
+        snap_idle.filters = ["SeewoKeLiteLady"]
+        snap_idle.services = ["SeewoCoreService", "SeewoProxyLayerService"]
+        snap_idle.drivers = ["SeewoKeLiteLady", "SeewoZoroWall", "SWFreeze"]
+        need, _reason = components.needs_disposal(cfg, snap_idle)
+        self.assertFalse(need)
+
+        # 出现全屏锁屏窗：立即触发，且只执行 Window + Report，绝不调用 fltmc / sc / OpenProcess
+        snap_locked = detect.Snapshot()
+        snap_locked.seewo_procs = list(snap_idle.seewo_procs)
+        snap_locked.filters = list(snap_idle.filters)
+        snap_locked.services = list(snap_idle.services)
+        snap_locked.drivers = list(snap_idle.drivers)
+        snap_locked.lock_windows = [
+            detect.LockWindow(
+                555, 102, "SeewoServiceAssistant.exe", "Chrome_WidgetWin_1", "",
+                (0, 0, 1920, 1080), True, True,
+            ),
+        ]
+        need2, _ = components.needs_disposal(cfg, snap_locked)
+        self.assertTrue(need2)
+
+        snap_after = detect.Snapshot()
+        snap_after.seewo_procs = list(snap_idle.seewo_procs)
+        snap_after.filters = list(snap_idle.filters)
+        cfg["WindowRecheckMs"] = 50
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(paths, "status_file", return_value=os.path.join(tmp, "status.txt")),
+            mock.patch.object(paths, "report_file", return_value=os.path.join(tmp, "last_report.txt")),
+            mock.patch.object(win32, "is_admin", return_value=True),
+            mock.patch.object(shell, "fltmc") as m_fltmc,
+            mock.patch.object(shell, "sc") as m_sc,
+            mock.patch.object(win32, "open_process") as m_open,
+            mock.patch.object(detect, "scan", side_effect=[snap_locked, snap_after]),
+            mock.patch.object(win32, "set_window_pos", return_value=True) as m_swp,
+            mock.patch.object(win32, "is_window", return_value=True),
+            mock.patch.object(win32, "is_visible", return_value=True),
+            mock.patch.object(win32, "window_rect", return_value=(-32000, -32000, -30080, -30920)),
+        ):
+            results, ctx = fixer.run_chain(cfg, snap_locked, dry_run=False, force=False)
+
+        m_fltmc.assert_not_called()
+        m_sc.assert_not_called()
+        m_open.assert_not_called()
+        m_swp.assert_called_once()
+        self.assertEqual(ctx.bypassed_modules, {"Filter", "Service", "Process", "Freeze", "Ipc"})
+        self.assertIsNone(results["Filter"])
+        self.assertIsNone(results["Service"])
+        self.assertIsNone(results["Process"])
+        self.assertTrue(results["Window"])
+        self.assertTrue(results["Report"])
+
+    def test_selective_component_blocking_and_auto_self_defense_prerequisite(self):
+        from seewo_unlock.modules.filter_guard import FilterGuardModule
+        from seewo_unlock.modules.processes import ProcessesModule
+
+        # 场景 1: 只勾 BlockAssistant=1（未显式勾 BlockSelfDefense） -> 自动前置卸载 SeewoKeLiteLady，且只杀 Assistant
+        cfg = config.Config(config.DEFAULTS)
+        cfg["BlockAssistant"] = 1
+        snap = detect.Snapshot()
+        snap.seewo_procs = [
+            (201, "SeewoCore.exe"),
+            (202, "SeewoAbility.exe"),
+            (203, "SeewoServiceAssistant.exe"),
+            (204, "SeewoFreezeUI.exe"),
+        ]
+        snap.filters = ["SeewoKeLiteLady"]
+        snap.services = ["SeewoCoreService", "SeewoProxyLayerService"]
+
+        need, _ = components.needs_disposal(cfg, snap)
+        self.assertTrue(need)
+
+        ctx = Context(cfg, snap, dry_run=False)
+        with (
+            mock.patch.object(shell, "fltmc", return_value=shell.Result(["fltmc", "unload"], code=0)) as m_flt,
+            mock.patch.object(detect, "list_filters_checked", return_value=(True, [])),
+        ):
+            self.assertTrue(FilterGuardModule().run(ctx))
+            m_flt.assert_called_once_with("unload", "SeewoKeLiteLady")
+
+        killed_pids = []
+
+        def fake_kill(self_mod, pid, name, _ctx):
+            killed_pids.append((pid, name))
+            return True
+
+        with (
+            mock.patch.object(win32, "list_processes", return_value=snap.seewo_procs),
+            mock.patch.object(ProcessesModule, "_kill", fake_kill),
+        ):
+            self.assertTrue(ProcessesModule().run(ctx))
+        self.assertEqual(killed_pids, [(203, "SeewoServiceAssistant.exe")])
+
+        # ServicesModule 不应动 SeewoCoreService / SeewoProxyLayerService
+        with mock.patch.object(shell, "sc") as m_sc:
+            self.assertTrue(ServicesModule().run(ctx))
+            m_sc.assert_not_called()
+
+        # 场景 2: 只勾 BlockProxyNet=1 -> 只停代理服务与非磁盘网络驱动，绝不动 SWAce/SWFreeze/SeewoCoreService
+        cfg_net = config.Config(config.DEFAULTS)
+        cfg_net["BlockProxyNet"] = 1
+        snap_net = detect.Snapshot()
+        snap_net.services = ["SeewoCoreService", "SeewoProxyLayerService", "EasiUpdate3"]
+        snap_net.drivers = ["SeewoZoroWall", "SWZoroHttps", "SWAce", "SWFreeze", "SeewoKeLiteLady"]
+        targets_net = components.target_services_and_drivers(cfg_net, snap_net)
+        self.assertEqual(
+            targets_net,
+            [("SeewoProxyLayerService", False), ("SeewoZoroWall", True), ("SWZoroHttps", True)],
+        )
+
+        # 场景 3: 只勾 BlockFreeze=1 -> 杀冰点 UI/更新助手并停用户态服务，绝不直接禁 SWFreeze/SWAce 磁盘驱动
+        cfg_frz = config.Config(config.DEFAULTS)
+        cfg_frz["BlockFreeze"] = 1
+        snap_frz = detect.Snapshot()
+        snap_frz.seewo_procs = [(301, "SeewoFreezeUI.exe"), (302, "SeewoFreezeUpdateAssist.exe"), (303, "SeewoCore.exe")]
+        snap_frz.services = ["SeewoFreezeUpdateAssist", "SeewoCoreService"]
+        snap_frz.drivers = ["SWFreeze", "SWFrzAlbendazole", "SWAce"]
+        self.assertEqual(
+            components.target_processes(cfg_frz, snap_frz.seewo_procs),
+            [(301, "SeewoFreezeUI.exe"), (302, "SeewoFreezeUpdateAssist.exe")],
+        )
+        self.assertEqual(
+            components.target_services_and_drivers(cfg_frz, snap_frz),
+            [("SeewoFreezeUpdateAssist", False)],
+        )
+        self.assertFalse(components.should_handle_freeze(cfg_frz))
+        cfg_frz["FreezeReset"] = 1
+        self.assertTrue(components.should_handle_freeze(cfg_frz))
+
+        # 场景 4: 只勾 BlockOtaDriver=1 -> 识别 OtaTool/DriverService 并始终排除 EasiUpdate3
+        cfg_ota = config.Config(config.DEFAULTS)
+        cfg_ota["BlockOtaDriver"] = 1
+        snap_ota = detect.Snapshot()
+        snap_ota.services = ["SeewoDriverService", "EasiUpdate3", "SeewoCoreService"]
+        snap_ota.service_images = {
+            "SeewoDriverService": r"C:\Program Files (x86)\Seewo\SeewoService\SeewoDriverService\DriverService.exe",
+            "EasiUpdate3": r"C:\ProgramData\Seewo\Easiupdate3\EasiUpdate3.exe",
+            "SeewoCoreService": r"C:\Program Files (x86)\Seewo\SeewoService\SeewoCore\SeewoCore.exe",
+        }
+        self.assertEqual(
+            components.target_services_and_drivers(cfg_ota, snap_ota),
+            [("SeewoDriverService", False)],
+        )
+
+    def test_component_presets_hot_reload_and_ui_tab(self):
+        from seewo_unlock import ui
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.ini")
+            with (
+                mock.patch.object(paths, "data_dir", return_value=tmp),
+                mock.patch.object(paths, "config_file", return_value=cfg_path),
+                mock.patch.object(paths, "log_file", return_value=os.path.join(tmp, "guardian.log")),
+                mock.patch.object(paths, "status_file", return_value=os.path.join(tmp, "status.txt")),
+                mock.patch.object(paths, "report_file", return_value=os.path.join(tmp, "last_report.txt")),
+                mock.patch("seewo_unlock.persist.task_status", return_value=(False, False)),
+            ):
+                cfg = config.load()
+                self.assertEqual(components.enabled_keys(cfg), {"lockscreen"})
+
+                # 热重载测试：外部写入新组件配置后 reload_if_changed 能原地刷新
+                mt = os.path.getmtime(cfg_path)
+                cfg_ext = config.Config(cfg)
+                components.apply_preset(cfg_ext, "unlock_core")
+                config.save(cfg_ext)
+                os.utime(cfg_path, (mt + 2, mt + 2))
+                changed, mt2 = config.reload_if_changed(cfg, mt)
+                self.assertTrue(changed)
+                self.assertNotEqual(mt2, mt)
+                self.assertEqual(components.active_preset(cfg), "unlock_core")
+
+                # 组件页 UI 交互：切换单项组件与一键预设均即时落盘
+                app = ui.SeewoGlassApp(cfg, start_watch=False, start_hidden=True, with_tray=False)
+                try:
+                    app._switch_tab("components")
+                    app.root.update()
+                    comp_keys = {h["hover_key"] for h in app.surface._hits if h["hover_key"]}
+                    for spec in components.COMPONENTS:
+                        self.assertIn(f"comp_toggle:{spec.key}", comp_keys)
+                    for pid, _lbl, _ks in components.PRESETS:
+                        self.assertIn(f"comp_preset:{pid}", comp_keys)
+
+                    # 验证组件页也不含手动处置按钮（防误触）
+                    self.assertNotIn("comp:fix", comp_keys)
+                    self.assertNotIn("act:fix", comp_keys)
+
+                    app._callbacks["comp_preset:lockscreen_only"]()
+                    self.assertEqual(components.enabled_keys(config.load()), {"lockscreen"})
+
+                    app._callbacks["comp_toggle:proxy_net"]()
+                    self.assertEqual(components.enabled_keys(config.load()), {"lockscreen", "proxy_net"})
+
+                    app._callbacks["comp_preset:block_all"]()
+                    self.assertEqual(len(components.enabled_keys(config.load())), len(components.COMPONENTS))
+
+                    # 全部取消勾选后 run_once_detailed 返回温和提示，不崩溃
+                    for spec in components.COMPONENTS:
+                        app.cfg[spec.cfg_key] = 0
+                    res, msg, _ctx, _snap = daemon.run_once_detailed(app.cfg, dry_run=True, force=True)
+                    self.assertIsNone(res)
+                    self.assertIn("未勾选", msg)
+                finally:
+                    app.quit_app()
+
+    def test_non_admin_launch_popup_and_in_app_modal(self):
+        from seewo_unlock import ui
+
+        # 1) 非管理员直接启动 UI：弹窗提示；用户选「是」则去掉 --no-elevate 发起管理员重启并退出
+        with (
+            mock.patch.object(win32, "is_admin", return_value=False),
+            mock.patch.object(daemon, "is_ui_running", return_value=False),
+            mock.patch.object(win32, "message_box", return_value=win32.IDYES) as m_box,
+            mock.patch.object(elevate, "relaunch_as_admin", return_value=True) as m_rel,
+            mock.patch.object(ui, "run_app") as m_run,
+        ):
+            rc = cli.main(["--ui", "--no-elevate"])
+            self.assertEqual(rc, 0)
+            m_box.assert_called_once()
+            self.assertIn("管理员", m_box.call_args[0][0])
+            m_rel.assert_called_once_with(["--ui"])
+            m_run.assert_not_called()
+
+        # 2) 非管理员启动 UI 且用户选「否」：继续进入 UI 并传 admin_warned=True 避免重复弹窗
+        with (
+            mock.patch.object(win32, "is_admin", return_value=False),
+            mock.patch.object(daemon, "is_ui_running", return_value=False),
+            mock.patch.object(win32, "message_box", return_value=7) as m_box,
+            mock.patch.object(ui, "available", return_value=True),
+            mock.patch.object(ui, "run_app") as m_run,
+        ):
+            rc = cli.main(["--ui", "--no-elevate"])
+            self.assertEqual(rc, 0)
+            m_box.assert_called_once()
+            self.assertTrue(m_run.call_args.kwargs.get("admin_warned"))
+
+        # 3) 托盘静默启动（--minimized）非管理员：首次打开主窗口时弹出应用内液态玻璃权限提示模态窗
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.Config(config.DEFAULTS)
+            with (
+                mock.patch.object(paths, "data_dir", return_value=tmp),
+                mock.patch.object(paths, "config_file", return_value=os.path.join(tmp, "config.ini")),
+                mock.patch.object(paths, "status_file", return_value=os.path.join(tmp, "status.txt")),
+                mock.patch.object(paths, "report_file", return_value=os.path.join(tmp, "last_report.txt")),
+                mock.patch("seewo_unlock.persist.task_status", return_value=(False, False)),
+                mock.patch.object(win32, "is_admin", return_value=False),
+            ):
+                app = ui.SeewoGlassApp(
+                    cfg, start_watch=False, start_hidden=True, with_tray=False, admin_warned=False,
+                )
+                try:
+                    self.assertFalse(app.admin_modal_open)
+                    app.show_window()
+                    app.root.update()
+                    self.assertTrue(app.admin_modal_open)
+                    modal_keys = {h["hover_key"] for h in app.surface._hits if h["hover_key"]}
+                    self.assertIn("modal:admin_elevate", modal_keys)
+                    self.assertIn("modal:admin_dismiss", modal_keys)
+                    app._callbacks["modal:admin_dismiss"]()
+                    app.root.update()
+                    self.assertFalse(app.admin_modal_open)
+                finally:
+                    app.quit_app()
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""常驻守护：轮询 -> 命中 -> 跑处置链 -> 再验证。"""
+"""常驻守护：轮询 -> 按已选组件命中 -> 跑处置链 -> 再验证。"""
 import ctypes
 import ctypes.wintypes as wt
 import os
 import threading
 import time
 
-from . import detect, fixer, log, paths, win32
+from . import components, config, detect, fixer, log, paths, win32
 
 MUTEX_NAME = "Global\\SeewoGuardian_watch"
 SYSBOOT_MUTEX_NAME = "Global\\SeewoGuardian_sysboot"
@@ -91,6 +91,14 @@ def _clear_stop_flag():
         pass
 
 
+def _config_mtime() -> float:
+    try:
+        p = paths.config_file()
+        return os.path.getmtime(p) if os.path.isfile(p) else -1.0
+    except Exception:
+        return -1.0
+
+
 def write_idle_status(snap):
     import datetime
     try:
@@ -102,10 +110,11 @@ def write_idle_status(snap):
 
 
 def run_boot_sweep(cfg) -> bool:
-    """开机早期 SYSTEM 压制（ONSTART 计划任务调用）：执行后立即退出，不占用常驻互斥锁。"""
+    """开机早期 SYSTEM 压制（按用户勾选组件执行，执行后立即退出，不占用常驻互斥锁）。"""
     logger = log.get()
     mode = cfg.as_mode()
-    logger.info("开机早期压制启动 mode=%s admin=%s", mode, win32.is_admin())
+    logger.info("开机早期压制启动 mode=%s scope=%s admin=%s",
+                mode, components.describe_scope(cfg), win32.is_admin())
     if mode != "Preemptive":
         logger.info("当前为按需触发模式，跳过开机早期压制")
         return True
@@ -116,8 +125,9 @@ def run_boot_sweep(cfg) -> bool:
             logger.info("开机早期压制收到停止标记，提前结束")
             return True
         deep = detect.scan(deep=True)
-        logger.info("开机早期扫描 #%d: %s", pass_idx, deep.summary())
-        if deep.has_lock or deep.has_activity:
+        need, reason = components.needs_disposal(cfg, deep)
+        logger.info("开机早期扫描 #%d: need=%s (%s) %s", pass_idx, need, reason or "无命中", deep.summary())
+        if need:
             with _chain_lock:
                 fixer.run_chain(cfg, deep)
             disposed = True
@@ -128,11 +138,11 @@ def run_boot_sweep(cfg) -> bool:
     return True
 
 
-def run_boot_watch(cfg, stop_event=None) -> str:
+def run_boot_watch(cfg, stop_event=None, auto_reload: bool = False) -> str:
     """开机 SYSTEM 常驻底层守卫（ONSTART 用）：
     - 使用独立互斥锁 Global\\SeewoGuardian_sysboot，绝不阻塞登录后的交互式托盘实例；
     - 当交互式管理员实例持有 Global\\SeewoGuardian_watch 时自动静默让位；
-    - 当处于锁屏登录界面、普通用户会话或交互守护未启动时，以 SYSTEM 权限持续压制延迟启动的希沃组件。
+    - 严格按用户勾选的组件执行压制，并在 config.ini 更新后自动热加载。
     """
     logger = log.get()
     mutex = _create_named_mutex(SYSBOOT_MUTEX_NAME)
@@ -140,8 +150,11 @@ def run_boot_watch(cfg, stop_event=None) -> str:
         logger.info("开机 SYSTEM 守卫已在运行，本实例退出")
         return "already-running"
 
-    logger.info("开机 SYSTEM 底层守卫启动 mode=%s admin=%s", cfg.as_mode(), win32.is_admin())
-    first_tick = True
+    logger.info("开机 SYSTEM 底层守卫启动 mode=%s scope=%s admin=%s",
+                cfg.as_mode(), components.describe_scope(cfg), win32.is_admin())
+    last_mtime = _config_mtime()
+    last_sig = components.enabled_signature(cfg)
+    need_deep = True
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
@@ -150,20 +163,34 @@ def run_boot_watch(cfg, stop_event=None) -> str:
                 logger.info("开机 SYSTEM 底层守卫收到停止标记，退出")
                 return "stopped"
 
+            if auto_reload:
+                changed, last_mtime = config.reload_if_changed(cfg, last_mtime)
+                if changed:
+                    logger.info("SYSTEM 守卫热加载配置: mode=%s scope=%s",
+                                cfg.as_mode(), components.describe_scope(cfg))
+                    need_deep = True
+
             if is_watch_running():
                 # 登录后的交互式守护已在运行，静默让位避免重复处置
                 if _sleep_interruptible(5.0, stop_event=stop_event):
                     return "stopped"
                 continue
 
+            cur_sig = components.enabled_signature(cfg)
+            if cur_sig != last_sig:
+                last_sig = cur_sig
+                need_deep = True
+
             mode = cfg.as_mode()
             if mode == "Preemptive":
-                snap = detect.scan(deep=first_tick)
-                first_tick = False
-                if snap.has_lock or snap.has_activity:
+                do_deep = need_deep and components.is_enabled(cfg, "self_defense")
+                snap = detect.scan(deep=do_deep)
+                need_deep = False
+                need, reason = components.needs_disposal(cfg, snap)
+                if need:
                     with _chain_lock:
-                        deep = detect.scan(deep=True)
-                        logger.info("SYSTEM 底层守卫触发压制: %s", deep.summary())
+                        deep = snap if do_deep else detect.scan(deep=True)
+                        logger.info("SYSTEM 底层守卫触发压制（%s）: %s", reason, deep.summary())
                         fixer.run_chain(cfg, deep)
 
             interval = max(3, cfg.as_int("PollWhenPreemptive"))
@@ -177,10 +204,15 @@ def run_once_detailed(cfg, dry_run=False, force=False, on_step=None):
     """返回 (results|None, summary_text, ctx|None, snap)。"""
     snap = detect.scan(deep=True)
     logger = log.get()
-    logger.info("单次扫描: %s", snap.summary())
+    logger.info("单次扫描 (scope=%s): %s", components.describe_scope(cfg), snap.summary())
 
-    if not force and not snap.has_lock and cfg.as_mode() != "Preemptive":
-        return None, "没有需要处理的对象（锁屏窗为 0）", None, snap
+    if not components.enabled_keys(cfg) and not cfg.as_bool("IpcUnlock"):
+        return None, "未勾选任何屏蔽组件（请在「组件」页勾选需要屏蔽的希沃组件）", None, snap
+
+    if not force:
+        need, _reason = components.needs_disposal(cfg, snap)
+        if not need:
+            return None, "没有需要处理的对象（当前所选组件未触发）", None, snap
 
     with _chain_lock:
         results, ctx = fixer.run_chain(cfg, snap, dry_run=dry_run, force=force, on_step=on_step)
@@ -204,7 +236,7 @@ def _sleep_interruptible(seconds: float, stop_event=None) -> bool:
     return False
 
 
-def watch(cfg, stop_event=None, on_snapshot=None, on_disposal=None):
+def watch(cfg, stop_event=None, on_snapshot=None, on_disposal=None, auto_reload: bool = False):
     """阻塞式常驻循环；返回退出原因。"""
     global _local_mutex_held
     logger = log.get()
@@ -217,12 +249,15 @@ def watch(cfg, stop_event=None, on_snapshot=None, on_disposal=None):
         _local_mutex_held = True
     _clear_stop_flag()
     from . import __version__
-    logger.info("守护启动 v%s mode=%s poll=%ss admin=%s data=%s",
-                __version__, cfg.as_mode(),
-                cfg.as_int("PollSeconds"), win32.is_admin(), paths.data_dir())
+    logger.info("守护启动 v%s mode=%s scope=%s poll=%ss admin=%s data=%s",
+                __version__, cfg.as_mode(), components.describe_scope(cfg),
+                cfg.as_int("PollWhenPreemptive") if cfg.as_mode() == "Preemptive" else cfg.as_int("PollSeconds"),
+                win32.is_admin(), paths.data_dir())
 
     idle = 0
-    first_tick = True
+    last_mtime = _config_mtime()
+    last_sig = components.enabled_signature(cfg)
+    need_deep = True
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
@@ -233,22 +268,36 @@ def watch(cfg, stop_event=None, on_snapshot=None, on_disposal=None):
                 logger.info("收到停止标记，退出")
                 return "stopped"
 
+            if auto_reload:
+                changed, last_mtime = config.reload_if_changed(cfg, last_mtime)
+                if changed:
+                    logger.info("守护进程热加载配置: mode=%s scope=%s",
+                                cfg.as_mode(), components.describe_scope(cfg))
+                    need_deep = True
+
+            cur_sig = components.enabled_signature(cfg)
+            if cur_sig != last_sig:
+                last_sig = cur_sig
+                need_deep = True
+
             mode = cfg.as_mode()
-            # 主动守护模式首轮做一次深度探测，确保仅加载了过滤驱动也能第一时间压制
-            snap = detect.scan(deep=(first_tick and mode == "Preemptive"))
-            first_tick = False
+            # 仅在勾选自保护驱动组件且首轮/配置变更时做深度探测，避免无谓拉起 fltmc
+            do_deep = need_deep and mode == "Preemptive" and components.is_enabled(cfg, "self_defense")
+            snap = detect.scan(deep=do_deep)
+            need_deep = False
             if on_snapshot:
                 try:
                     on_snapshot(snap)
                 except Exception:
                     pass
 
-            need = snap.has_lock or (mode == "Preemptive" and snap.has_activity)
+            need, reason = components.needs_disposal(cfg, snap)
 
             if need:
                 with _chain_lock:
-                    deep = detect.scan(deep=True)
-                    logger.info("触发处置: %s", deep.summary())
+                    only_window = (components.enabled_keys(cfg) == {"lockscreen"})
+                    deep = snap if (only_window or do_deep) else detect.scan(deep=True)
+                    logger.info("触发处置（%s）: %s", reason, deep.summary())
                     results, ctx = fixer.run_chain(cfg, deep)
                 if on_disposal:
                     try:

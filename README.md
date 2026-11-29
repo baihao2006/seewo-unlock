@@ -6,7 +6,7 @@
 
 检测并解除希沃管家全屏锁屏的 Windows 常驻工具。
 
-[![Version](https://img.shields.io/badge/v2.2.0-0A84FF?style=flat-square)](https://github.com/baihao2006/seewo-unlock)
+[![Version](https://img.shields.io/badge/v2.3.0-0A84FF?style=flat-square)](https://github.com/baihao2006/seewo-unlock)
 [![Author](https://img.shields.io/badge/Author-baihao2006-111827?style=flat-square&logo=github)](https://github.com/baihao2006)
 [![Repo](https://img.shields.io/badge/Repo-seewo--unlock-1F2937?style=flat-square&logo=github)](https://github.com/baihao2006/seewo-unlock)
 [![Platform](https://img.shields.io/badge/Windows%2010%20%2F%2011-334155?style=flat-square)](#快速开始)
@@ -25,9 +25,10 @@
   <img src="assets/preview-light.png" alt="SeewoUnlock Light UI" width="49%" />
 </p>
 
-- **控制中心与托盘联动**：极简液态玻璃（Liquid Glass）界面，提供总览、处置、配置与实时日志 4 个标签页，支持深色 / 浅色主题与透明窗口调节，关闭窗口后在系统托盘后台轮询。
-- **默认主动守护**：默认启用 `Preemptive` 主动守护模式，希沃管控进程或内核过滤驱动一出现即自动压制；也可随时切换为 `OnDemand` 按需触发模式。
-- **教学组件保护**：服务与驱动扫描自动排除 `EasiNote`（希沃白板）、`EasiLive`、`SeewoNote`、`SeewoBoard` 等教学软件，避免影响正常授课。
+- **控制中心与托盘联动**：极简液态玻璃（Liquid Glass）界面，提供**总览 / 组件 / 配置 / 日志** 4 个标签页（移除手动处置页与即时处置按钮以防误触，统一由后台守护自动生效），支持深色 / 浅色主题与透明窗口调节，非管理员启动时自动弹窗提醒并支持一键提权重启。
+- **默认仅屏蔽全屏锁屏窗口**：回归初衷，主动守护模式默认仅启用 `BlockLockScreen=1`（检测到全屏锁屏窗口立即移出屏幕，**不终止希沃后台进程、不停用服务、不影响其他希沃功能**）。
+- **希沃组件按需自选**：在「**组件**」页按逆向拆解的 8 个希沃组件（全屏锁屏窗口 / 服务助手 UI / 管家主服务与看门狗 / 设备能力 / 自我保护内核驱动 / 网络代理与流控 / 冰点还原 / OTA 更新与驱动管理）自由勾选要屏蔽的对象，实时展示本机运行状态，并提供「仅屏蔽锁屏 / 解除锁屏管控 / 全部屏蔽」一键预设；勾选受保护组件时自动前置卸载 `SeewoKeLiteLady` 防止 `ACCESS_DENIED(5)`。
+- **教学软件与磁盘驱动保护**：始终自动排除 `EasiNote`（希沃白板）、`EasiLive`、`EasiUpdate`、`SeewoNote`、`SeewoBoard` 等教学软件，并保护 `SWAce` / `SWBrook` / `SWFreeze` 磁盘引导驱动不被误禁用。
 - **纯 `ctypes` 交付**：Win32 / DWM 全部基于 Python 标准库 `ctypes` 封装，不依赖 `pywin32`，可通过 PyInstaller 打包为单个 `SeewoUnlock.exe`。
 
 ---
@@ -118,16 +119,24 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean -Console
 
 | 配置键 | 默认值 | 说明 |
 | :--- | :---: | :--- |
-| `Mode` | `Preemptive` | `Preemptive`（默认，主动守护：发现希沃进程或驱动即压制）/ `OnDemand`（按需触发：仅检测到锁屏时动手） |
+| `Mode` | `Preemptive` | `Preemptive`（默认，主动守护：命中已勾选组件即压制）/ `OnDemand`（按需触发：仅检测到锁屏时动手） |
+| `BlockLockScreen` | `1` | **默认开启**：屏蔽希沃全屏锁屏窗口（移出屏幕，不杀进程、不动服务） |
+| `BlockAssistant` | `0` | 屏蔽 `SeewoServiceAssistant.exe`（Electron 锁屏/弹窗/悬浮球与键盘钩子宿主） |
+| `BlockCore` | `0` | 屏蔽 `SeewoCoreService` / `SeewoCore.exe` / `SeewoHugoLauncher.exe`（主服务与 20 秒看门狗） |
+| `BlockAbility` | `0` | 屏蔽 `SeewoAbility.exe`（平台 `1211` 锁屏指令与窗口管控模块） |
+| `BlockSelfDefense` | `0` | 主动卸载 `SeewoKeLiteLady` 自我保护驱动（未单独开启时，勾选受保护组件也会自动前置卸载） |
+| `BlockProxyNet` | `0` | 屏蔽 `SeewoProxyLayerService` / `SeewoZoroWall` / `SWZoroHttps`（网络代理与流控驱动） |
+| `BlockFreeze` | `0` | 屏蔽 `SeewoFreezeUI` / `SeewoFreezeUpdateAssist`（还原卡助手，始终不禁用磁盘引导驱动） |
+| `BlockOtaDriver` | `0` | 屏蔽 `OtaTool.exe` / `DriverService.exe`（后台更新与驱动拉起，自动排除 `EasiUpdate`） |
 | `PollSeconds` | `3` | `OnDemand` 模式轮询间隔（秒） |
 | `PollWhenPreemptive` | `3` | `Preemptive` 主动守护模式轮询间隔（秒） |
-| `UnloadFilters` | `1` | 卸载希沃 Minifilter 驱动 |
-| `DisableServices` | `1` | 停用并禁用希沃守护服务（自动保护白板组件） |
-| `ClearServiceRecovery` | `1` | 清空服务失败重启策略（`sc failure reset= 0`） |
-| `KillSeewoProcesses` | `1` | 三级降级终止希沃进程 |
-| `WindowFallback` | `1` | 进程残留时将锁屏窗口移出屏幕 |
-| `FreezeReset` | `0` | 还原卡机型调用 `SeewoFreezeUI.exe /disableCover` |
-| `DisableKernelDrivers` | `0` | 禁用非磁盘类内核驱动（自动跳过 `SWFreeze`/`SWAce`） |
+| `UnloadFilters` | `1` | 允许卸载 `SeewoKeLiteLady` Minifilter 驱动 |
+| `DisableServices` | `1` | 允许停用并禁用已勾选组件对应的希沃服务（自动保护白板组件） |
+| `ClearServiceRecovery` | `1` | 清空已停用服务的失败重启策略（`sc failure reset= 0`） |
+| `KillSeewoProcesses` | `1` | 允许三级降级终止已勾选组件对应的希沃进程 |
+| `WindowFallback` | `1` | 允许将全屏锁屏窗口移出屏幕 |
+| `FreezeReset` | `0` | 勾选 `BlockFreeze=1` 时额外调用 `SeewoFreezeUI.exe /disableCover` |
+| `DisableKernelDrivers` | `0` | 禁用已勾选组件的非磁盘类内核驱动（自动跳过 `SWFreeze`/`SWAce`/`SWBrook`） |
 | `IpcUnlock` | `0` | 尝试通过 Electron CDP 调试端口发送解锁指令 |
 | `TrayOnStart` | `1` | 启动时显示系统托盘 |
 | `WindowRecheckMs` | `800` | 窗口移出屏幕后的复检等待时间（毫秒） |
@@ -186,7 +195,8 @@ seewo-unlock/
 ├─ tests/test_core.py        # 核心模块、回归与 UI 冒烟测试
 └─ seewo_unlock/
    ├─ cli.py                 # 命令行分发与 UAC 调度
-   ├─ config.py              # config.ini 读写
+   ├─ components.py          # 希沃组件目录与按组件精准屏蔽策略
+   ├─ config.py              # config.ini 读写与热加载
    ├─ daemon.py              # 单实例互斥锁与守护循环
    ├─ detect.py              # 锁屏窗 / 进程 / 驱动 / 服务探测
    ├─ elevate.py             # UAC 防递归提权
@@ -217,7 +227,18 @@ seewo-unlock/
 </details>
 
 <details>
-<summary><b>更新记录 (v2.2.0)</b></summary>
+<summary><b>更新记录 (v2.3.0)</b></summary>
+
+- **回归初衷 · 默认仅屏蔽全屏锁屏窗口**：守护模式默认只启用 `BlockLockScreen=1`，检测到全屏锁屏窗时仅移出屏幕，不终止希沃后台进程、不停用服务，保留其余功能正常运行。
+- **新增「组件」页 · 用户自选屏蔽范围**：依据 `SeewoService 1.6.9.4019` 逆向结构拆分 8 个独立希沃组件（全屏锁屏窗口 / 服务助手 UI / 管家主服务与看门狗 / 设备能力与锁屏指令 / 自我保护内核驱动 / 网络代理与流控驱动 / 冰点还原组件 / OTA 更新与驱动管理），支持实时展示本机运行状态、单项即时开关、3 档一键预设（仅屏蔽锁屏 / 解除锁屏管控 / 全部屏蔽）与后台守护配置热加载。
+- **界面防误触与权限弹窗提示**：下线「处置」标签页及主界面/托盘中的手动「立即处置」按钮，改为在总览页直观展示 8 组件屏蔽策略带并由后台守护自动拦截；非管理员权限启动时自动弹窗提示受限项并支持一键以管理员身份重启。
+- **自动前置依赖与精准裁剪**：勾选受 `SeewoKeLiteLady` 保护的组件时，处置链路自动前置卸载自保护驱动避免 `ACCESS_DENIED(5)`；未涉及的处置阶段自动旁路，不再对非管理员误报提权或刷屏日志。
+- **保持三层开机自启、中文日志无乱码与教学/磁盘驱动保护**：始终排除 `EasiNote` / `EasiUpdate` 教学软件与 `SWAce` / `SWBrook` / `SWFreeze` 磁盘引导驱动。
+
+</details>
+
+<details>
+<summary><b>历史更新 (v2.2.0)</b></summary>
 
 - **三层开机自启与启动项权限**：结合 `ONSTART`（`SYSTEM` 独立互斥锁底层常驻 `--boot-watch`，覆盖延迟启动与登录前场景）、`ONLOGON`（当前用户 SID 交互式免 UAC 管理员自启）与 Windows 注册表 `Run`（写入 `HKLM\...\Run` + `StartupApproved\Run` 已启用状态，确保在 Windows「任务管理器 → 启动」与「设置 → 应用 → 启动」清晰可见；非管理员亦支持用户级 `HKCU\Run` 自启）。
 - **修复日志中文乱码**：修复 Python UTF-8 模式下 `shell.py` 误用 UTF-8 解码 Windows CP936/GBK 命令输出的问题；`guardian.log` / `config.ini` / 报告文件在新建时写入 UTF-8 BOM 兼容记事本；日志面板正文改用 `Microsoft YaHei UI` 并兼容历史混合编码行读取。
